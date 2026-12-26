@@ -1,0 +1,14 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="162.0.8230" />
+    <PackageReference Include="PDFsharp" Version="[6.2.4]" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Remove="$(MSBuildThisFileDirectory)PDFium-162.0.8230-notices.zip" />
+    <None Include="$(MSBuildThisFileDirectory)PDFium-162.0.8230-notices.zip"
+          Link="licenses\PDFium-162.0.8230-notices.zip" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Remove="$(MSBuildThisFileDirectory)PDFsharp-6.2.4-LICENSE.txt" />
+    <None Include="$(MSBuildThisFileDirectory)PDFsharp-6.2.4-LICENSE.txt"
+          Link="licenses\PDFsharp-6.2.4-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

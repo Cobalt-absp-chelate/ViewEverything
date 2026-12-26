@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using Forms=System.Windows.Forms;
+using Drawing=System.Drawing;
+
+namespace ViewEverything.Native;
+
+internal record Preferences(string theme="minimal",int transparency=65,string shortcut="Space",bool enabled=true,
+    bool separate=false,bool motion=true,bool remember=true,bool compact=false,bool sidebar=true,double fontSize=16);
+
+internal sealed class Desktop : Application
+{
+    internal static readonly string Home=
+#if DEBUG
+        Environment.GetEnvironmentVariable("VE_NATIVE_TEST")??
+#endif
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ViewEverything");
+    static readonly string Pipe="ViewEverything-"+Process.GetCurrentProcess().SessionId;
+    static readonly string Config=Path.Combine(Home,"settings.json");
+    static readonly string RecentFile=Path.Combine(Home,"recent.json");
+    internal static Desktop Instance=>(Desktop)Current;
+    internal Preferences Settings {get;private set;}=new();
+    internal List<string> Recent {get;}=new();
+    internal List<Workspace> Editors {get;}=new();
+    internal Workspace? ActiveEditor {get;set;}
+    internal Workspace? Quick {get;private set;}
+    readonly CancellationTokenSource stop=new();
+    Forms.NotifyIcon? tray;
+    Peek? peek;
+    bool exiting;
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        using var firstRun=new Mutex(true,@"Local\"+Pipe,out var first);
+        var files=args.Where(File.Exists).Select(Path.GetFullPath).ToArray();
+        if(!first){
+            if(args.Contains("--tray"))return;
+            try {
+                using var client=new NamedPipeClientStream(".",Pipe,PipeDirection.Out);
+                client.Connect(4000);
+                JsonSerializer.Serialize(client,files);
+            } catch(Exception e) when(e is IOException or TimeoutException){ Ui.Error(e); }
+            return;
+        }
+        Directory.CreateDirectory(Home);
+        var app=new Desktop {ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        app.Startup+=(_,_)=>app.Start(files,args.Contains("--tray"));
+        app.Run();
+    }
+
+    void Start(string[] files,bool background)
+    {
+        try {
+            if(File.Exists(Config)) Settings=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Config))??new();
+            if(Settings.remember&&File.Exists(RecentFile)) Recent.AddRange(JsonSerializer.Deserialize<string[]>(File.ReadAllText(RecentFile))??[]);
+        } catch(Exception e) when(e is IOException or JsonException){ }
+        if(background&&!Settings.enabled){Shutdown();return;}
+        Theme.Apply(Settings);
+        peek=new Peek(Preview,()=>Quick?.Dismiss(),()=>Quick?.IsVisible==true);
+        peek.Configure(Settings.enabled?Settings.shortcut:"");
+        var menu=new Forms.ContextMenuStrip();
+        menu.Items.Add("打开 ViewEverything",null,(_,_)=>Open([]));
+        menu.Items.Add("新建窗口",null,(_,_)=>NewWindow().Show());
+        menu.Items.Add("设置",null,(_,_)=>{Open([]);ActiveEditor?.ShowSettings();});
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("退出",null,(_,_)=>Quit());
+        tray=new Forms.NotifyIcon {Visible=true,Icon=Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="ViewEverything",ContextMenuStrip=menu};
+        tray.DoubleClick+=(_,_)=>Open([]);
+        _=Listen();
+#if DEBUG
+        if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
+#endif
+        if(!background)Open(files);
+    }
+
+    async Task Listen()
+    {
+        while(!stop.IsCancellationRequested){
+            try{
+                await using var server=new NamedPipeServerStream(Pipe,PipeDirection.In,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+                await server.WaitForConnectionAsync(stop.Token).ConfigureAwait(false);
+                var paths=await JsonSerializer.DeserializeAsync<string[]>(server,cancellationToken:stop.Token).ConfigureAwait(false);
+                if(paths!=null)await Dispatcher.InvokeAsync(()=>Open(paths));
+            }catch(OperationCanceledException){return;}
+            catch(Exception e) when(e is IOException or JsonException){await Task.Delay(60);}
+        }
+    }
+
+    internal Workspace NewWindow()
+    {
+        var window=new Workspace(false);
+        Editors.Add(window);
+        ActiveEditor=window;
+        window.Activated+=(_,_)=>ActiveEditor=window;
+        window.Closed+=(_,_)=>{
+            Editors.Remove(window);
+            if(ActiveEditor==window)ActiveEditor=Editors.LastOrDefault();
+            if(!exiting&&Editors.Count==0&&!Settings.enabled)Shutdown();
+        };
+        return window;
+    }
+
+    internal void Open(string[] files, Workspace? target=null, bool? separate=null)
+    {
+        Quick?.Dismiss();
+        var split=separate??Settings.separate;
+        var current=target??ActiveEditor;
+        if(files.Length==0){(current??NewWindow()).Raise();return;}
+        foreach(var path in files.Distinct(StringComparer.OrdinalIgnoreCase)){
+            if(!File.Exists(path))continue;
+            var found=Editors.FirstOrDefault(w=>w.FindFile(path)!=null);
+            if(found!=null){
+                found.Select(found.FindFile(path)!);
+                found.Raise();
+                continue;
+            }
+            if(current==null||split&&current.Documents.Count>0) current=NewWindow();
+            current.Add(path);
+            if(split)current.Raise();
+            Remember(path);
+        }
+        if(!split&&files.Length>0){
+            var last=Editors.FirstOrDefault(w=>w.FindFile(files[^1])!=null);
+            (last??current)?.Raise();
+        }
+        if(Editors.Count==0)NewWindow().Raise();
+        PersistRecent();
+    }
+
+    internal void Remember(string path)
+    {
+        if(!Settings.remember)return;
+        Recent.RemoveAll(p=>string.Equals(p,path,StringComparison.OrdinalIgnoreCase));
+        Recent.Insert(0,path);
+        if(Recent.Count>20)Recent.RemoveRange(20,Recent.Count-20);
+    }
+    internal void PersistRecent()
+    {
+        try{
+            if(Recent.Count==0)File.Delete(RecentFile);
+            else File.WriteAllText(RecentFile,JsonSerializer.Serialize(Recent));
+        }catch(IOException){}
+    }
+
+    internal void Preview(string[] paths,Drawing.Rectangle origin)
+    {
+        if(paths.Length==0)return;
+        if(Quick==null){
+            Quick=new Workspace(true);
+            Quick.Closed+=(_,_)=>Quick=null;
+        }
+        Quick.ShowQuick(paths,origin);
+    }
+
+    internal void Update(Preferences next)
+    {
+        var redraw=next.theme!=Settings.theme||next.compact!=Settings.compact||next.sidebar!=Settings.sidebar;
+        peek?.Configure(next.enabled?next.shortcut:"");
+        Settings=next;
+        if(!next.remember){Recent.Clear();PersistRecent();}
+        if(!next.enabled)Quick?.Dismiss();
+        if(redraw)Theme.Apply(next);
+        foreach(var w in Editors.Append(Quick).OfType<Workspace>().ToArray())w.RefreshTheme(redraw);
+        File.WriteAllText(Config,JsonSerializer.Serialize(next));
+    }
+
+    internal void Quit()
+    {
+        if(Editors.Any(w=>!w.CanClose())||Quick?.CanClose()==false)return;
+        exiting=true;
+        foreach(var w in Editors.ToArray())w.ForceClose();
+        Quick?.ForceClose();
+        Shutdown();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        stop.Cancel();
+        peek?.Dispose();
+        if(tray!=null){tray.Visible=false;tray.Dispose();}
+        base.OnExit(e);
+    }
+}

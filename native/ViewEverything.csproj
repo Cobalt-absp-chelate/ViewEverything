@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <WindowsSdkPackageVersion>10.0.19041.56</WindowsSdkPackageVersion>
+    <OutputType>WinExe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>../app.ico</ApplicationIcon>
+    <ApplicationManifest>../app.manifest</ApplicationManifest>
+    <StartupObject>ViewEverything.Native.Desktop</StartupObject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <PackageReference Include="Markdig" Version="0.41.3" />
+    <PackageReference Include="ExcelDataReader" Version="3.8.0" />
+    <PackageReference Include="AssimpNetter" Version="6.0.5" />
+    <PackageReference Include="OpenMcdf" Version="3.1.0" />
+    <EmbeddedResource Include="Glass/Shaders/*.ps" LogicalName="ViewEverything.Native.Glass.%(Filename)%(Extension)" />
+    <None Update="Glass/LICENSE*" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="Tide.png" />
+    <Resource Include="../app.ico" Link="app.ico" />
+  </ItemGroup>
+  <Import Project="Images/Images.props"/>
+  <Import Project="Pdf/Pdf.props"/>
+</Project>

@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows10.0.19041": {
+      "AssimpNetter": {
+        "type": "Direct",
+        "requested": "[6.0.5, )",
+        "resolved": "6.0.5",
+        "contentHash": "WeX1uBN3cUA4+zYfdmdhVpuq8xiiGuW1fwXVt2+BqpstZAFV683csP/J50IUpii2CANwKWEnUKo2uvqoIN3ZpQ=="
+      },
+      "bblanchon.PDFium.Win32": {
+        "type": "Direct",
+        "requested": "[162.0.8230, )",
+        "resolved": "162.0.8230",
+        "contentHash": "9WmZ0fM6iNUJop5nbPN4fO8dPT2LLq4j/RAq5CppzKOzgBWBDFsRjUyqXp7XXSS7dk8wrXLjeFtuej/g6ig5uA=="
+      },
+      "ExcelDataReader": {
+        "type": "Direct",
+        "requested": "[3.8.0, )",
+        "resolved": "3.8.0",
+        "contentHash": "kbUsldc5Fn9IKgzL2nr4VvN/mKqPqn8zGXUZpA7uL6svCA4psF+qMK519EhMvderpU4pAJoqk9DWpiSIkiZtXA=="
+      },
+      "Magick.NET-Q8-x64": {
+        "type": "Direct",
+        "requested": "[15.1.2, )",
+        "resolved": "15.1.2",
+        "contentHash": "c9LyDNPF+POaqUp3DWl0ZrSHMKVnmJTVzCmXL/NCA2eDi7eXXnc2TLIvtoxeMZnQdARNAUAh9kvCyBEx0Fhakg==",
+        "dependencies": {
+          "Magick.NET.Core": "15.1.2"
+        }
+      },
+      "Markdig": {
+        "type": "Direct",
+        "requested": "[0.41.3, )",
+        "resolved": "0.41.3",
+        "contentHash": "i3vSTyGpBGWbJB04aJ3cPJs0T3BV2e1nduW3EUHK/i+xUupYbym75iZPss/XjqhS5JlBErwQYnx7ofK3Zcsozg=="
+      },
+      "OpenMcdf": {
+        "type": "Direct",
+        "requested": "[3.1.0, )",
+        "resolved": "3.1.0",
+        "contentHash": "Ur7O5mEpTrkBMYI+VEqlz1F94Dk5cHeBYzbiqxHFcIvc3ZXJ7wFffL44wciCM0pfmwfrN9qBwv0KfhNfaSEZHg=="
+      },
+      "PDFsharp": {
+        "type": "Direct",
+        "requested": "[6.2.4, 6.2.4]",
+        "resolved": "6.2.4",
+        "contentHash": "GhTr9F1uOYXHCIEOB5PXIgqn5a8WLsJL2m0eewTA0IvY1j6N4HGXHKKmEyB90/N6vrjmYamf41V9zbmdW2HY3g==",
+        "dependencies": {
+          "Microsoft.Extensions.Logging.Abstractions": "8.0.3"
+        }
+      },
+      "SharpCompress": {
+        "type": "Direct",
+        "requested": "[0.50.12, )",
+        "resolved": "0.50.12",
+        "contentHash": "mWQN8nU4VTF0LMJSQsKLpMScgWzVuF9OE17r9y/kiXb6ssW2JIgWaCjWeNmD1Jt6N5u6Hs1aksJoRdLbb7jTcw=="
+      },
+      "SharpVectors": {
+        "type": "Direct",
+        "requested": "[1.8.6, )",
+        "resolved": "1.8.6",
+        "contentHash": "XXeffdyM6CRwW7n7RhNOwhmwnpJHZY1TjVmEQIzrd9xoJHZyDOXQA8gAw7tbI4iXnpezFD7XNuAuC0MhrOBrhA=="
+      },
+      "Magick.NET.Core": {
+        "type": "Transitive",
+        "resolved": "15.1.2",
+        "contentHash": "M22/jgdjaHrV4Msda2fv3VHs1WPT1zfSzYtBSd2QBBJR37ovaK+pOEb0WDD3ouKfnaKR7ZyxsTbgbAJ07ARzBA=="
+      },
+      "Microsoft.Extensions.DependencyInjection.Abstractions": {
+        "type": "Transitive",
+        "resolved": "8.0.2",
+        "contentHash": "3iE7UF7MQkCv1cxzCahz+Y/guQbTqieyxyaWKhrRO91itI9cOKO76OHeQDahqG4MmW5umr3CcCvGmK92lWNlbg=="
+      },
+      "Microsoft.Extensions.Logging.Abstractions": {
+        "type": "Transitive",
+        "resolved": "8.0.3",
+        "contentHash": "dL0QGToTxggRLMYY4ZYX5AMwBb+byQBd/5dMiZE07Nv73o6I5Are3C7eQTh7K2+A4ct0PVISSr7TZANbiNb2yQ==",
+        "dependencies": {
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "8.0.2"
+        }
+      }
+    },
+    "net10.0-windows10.0.19041/win-x64": {
+      "AssimpNetter": {
+        "type": "Direct",
+        "requested": "[6.0.5, )",
+        "resolved": "6.0.5",
+        "contentHash": "WeX1uBN3cUA4+zYfdmdhVpuq8xiiGuW1fwXVt2+BqpstZAFV683csP/J50IUpii2CANwKWEnUKo2uvqoIN3ZpQ=="
+      },
+      "bblanchon.PDFium.Win32": {
+        "type": "Direct",
+        "requested": "[162.0.8230, )",
+        "resolved": "162.0.8230",
+        "contentHash": "9WmZ0fM6iNUJop5nbPN4fO8dPT2LLq4j/RAq5CppzKOzgBWBDFsRjUyqXp7XXSS7dk8wrXLjeFtuej/g6ig5uA=="
+      },
+      "Magick.NET-Q8-x64": {
+        "type": "Direct",
+        "requested": "[15.1.2, )",
+        "resolved": "15.1.2",
+        "contentHash": "c9LyDNPF+POaqUp3DWl0ZrSHMKVnmJTVzCmXL/NCA2eDi7eXXnc2TLIvtoxeMZnQdARNAUAh9kvCyBEx0Fhakg==",
+        "dependencies": {
+          "Magick.NET.Core": "15.1.2"
+        }
+      }
+    }
+  }
+}

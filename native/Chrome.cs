@@ -1,0 +1,308 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using Path=System.IO.Path;
+
+namespace ViewEverything.Native;
+
+internal sealed partial class Workspace
+{
+    bool VerticalTabs=>!Theme.Glass&&!Theme.Fluent&&!IsQuick;
+    readonly Grid overlay=new();
+    bool sidebarHidden;
+    FrameworkElement Lens(UIElement content,double radius=20,FrameworkElement? sample=null)
+    {
+        if(!Theme.Glass)return (FrameworkElement)content;
+        var lens=new GlassPanel {Source=sample??scene,Radius=radius,Clarity=App.Settings.transparency/100d,Child=content};
+        lenses.Add(lens);return lens;
+    }
+    static StackPanel Row()=>new(){Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+    static void DockChild(DockPanel panel,UIElement child,Dock side){DockPanel.SetDock(child,side);panel.Children.Add(child);}
+    static Button Bare(string icon,string title,Action action){
+        var b=Ui.Icon(icon,title,action);
+        b.SetResourceReference(StyleProperty,"Plain");
+        return b;
+    }
+    internal void RefreshTheme(bool rebuild)
+    {
+        foreach(var lens in lenses)lens.Clarity=App.Settings.transparency/100d;
+        if(!rebuild)return;
+        root.Children.Clear();scene.Children.Clear();shell.Children.Clear();lenses.Clear();overlay.Children.Clear();
+        if(host.Parent is Panel parent)parent.Children.Remove(host);
+        root.Children.Add(scene);root.Children.Add(shell);root.Children.Add(overlay);
+        SetResourceReference(BackgroundProperty,"Canvas");
+        SetResourceReference(ForegroundProperty,"Ink");
+        shell.RowDefinitions.Clear();shell.ColumnDefinitions.Clear();
+        tabs=null;tabScroll=null;heading=null;tabBodies.Clear();
+        var loaded=CurrentFile!=null;
+        bool side=loaded&&VerticalTabs&&!sidebarHidden&&App.Settings.sidebar&&!fullscreen;
+        var top=fullscreen?0:Theme.Glass?58:Theme.Fluent?46:52;
+        var under=loaded&&!IsQuick&&!fullscreen&&(Theme.Glass||VerticalTabs&&!side)&&Documents.Count>1?39:0;
+        if(!loaded||Theme.Glass){
+            FrameworkElement wall=Theme.Glass?new Tide():new Landscape();wall.IsHitTestVisible=false;
+            scene.Children.Add(wall);
+            if(loaded)scene.Children.Add(new Border{Background=Theme.Paint("#ACF9FAFC")});
+        }
+        if(Theme.Fluent&& !loaded)scene.Children.Add(new Border{Background=Theme.Paint("#C9F4F6F8")});
+        if(loaded){
+            host.Margin=fullscreen?new Thickness(0):new Thickness(side?200:Theme.Glass?9:0,top+under,Theme.Glass?9:0,Theme.Glass?9:0);
+            host.Background=Theme.Brush("Panel");
+            host.CornerRadius=new CornerRadius(Theme.Glass?15:0);
+            host.Clip=null;
+            host.SizeChanged-=RoundHost;
+            if(Theme.Glass){host.SizeChanged+=RoundHost;RoundHost(host,null);}
+            scene.Children.Add(host);
+        }else scene.Children.Add(Home());
+        if(!fullscreen){
+            var bar=TitleBar();
+            bar.Height=top;bar.VerticalAlignment=VerticalAlignment.Top;
+            shell.Children.Add(bar);
+            if(side){
+                var sidebar=new DockPanel{Margin=new Thickness(10,top+5,10,12),Width=180,HorizontalAlignment=HorizontalAlignment.Left};
+                var plus=Ui.Action("＋  打开文件",()=>Pick(),"Ctrl+O");plus.HorizontalAlignment=HorizontalAlignment.Stretch;
+                DockChild(sidebar,plus,Dock.Bottom);
+                sidebar.Children.Add(TabStrip(true));
+                shell.Children.Add(sidebar);
+            }else if(under>0){
+                var strip=TabStrip(false);
+                strip.VerticalAlignment=VerticalAlignment.Top;strip.Margin=new Thickness(14,top,14,0);strip.Height=36;
+                shell.Children.Add(strip);
+            }
+        }
+        RefreshTabs();
+        if(settings!=null){settings=null;ShowSettings();}
+        if(gridVisible){gridVisible=false;ToggleGallery();}
+    }
+
+    void RoundHost(object sender,SizeChangedEventArgs? e){
+        host.Clip=new RectangleGeometry(new Rect(0,0,host.ActualWidth,host.ActualHeight),15,15);
+    }
+    FrameworkElement TitleBar()
+    {
+        var bar=new DockPanel{Background=Brushes.Transparent,Margin=new Thickness(Theme.Glass?14:0,0,Theme.Glass?12:0,0)};
+        bar.MouseLeftButtonDown+=(_,e)=>{
+            if(e.Handled||e.OriginalSource is not (DockPanel or TextBlock or Grid or StackPanel))return;
+            if(e.ClickCount==2)Maximize();
+            else if(e.LeftButton==MouseButtonState.Pressed){
+                if(WindowState==WindowState.Maximized){var p=PointToScreen(e.GetPosition(this));WindowState=WindowState.Normal;Left=p.X/VisualTreeHelper.GetDpi(this).DpiScaleX-ActualWidth/2;Top=0;}
+                DragMove();
+            }
+        };
+        if(Theme.Glass){
+            var controls=Row();controls.Margin=new Thickness(5,0,13,0);
+            controls.Children.Add(Light("#FF5F57","关闭","\uE8BB",()=>{if(IsQuick)Dismiss();else Close();}));
+            if(!IsQuick)controls.Children.Add(Light("#FEBC2E","最小化","\uE921",()=>WindowState=WindowState.Minimized));
+            controls.Children.Add(Light("#28C840","全屏","\uE740",FullScreen));
+            DockChild(bar,controls,Dock.Left);
+        } else {
+            var buttons=Row();
+            void Caption(string glyph,string tip,Action action){
+                var b=Bare(glyph,tip,action);b.Width=46;b.Height=Theme.Fluent?46:42;b.Margin=new Thickness(0);
+                b.Content=Ui.Glyph(glyph,12);
+                if(tip=="关闭"){
+                    b.MouseEnter+=(_,_)=>{b.Background=Theme.Paint("#C42B1C");b.Foreground=Brushes.White;};
+                    b.MouseLeave+=(_,_)=>{b.ClearValue(BackgroundProperty);b.ClearValue(ForegroundProperty);};
+                }
+                buttons.Children.Add(b);
+            }
+            if(!IsQuick)Caption("\uE921","最小化",()=>WindowState=WindowState.Minimized);
+            Caption(WindowState==WindowState.Maximized?"\uE923":"\uE922","最大化或还原",Maximize);
+            Caption("\uE8BB","关闭",()=>{if(IsQuick)Dismiss();else Close();});
+            DockChild(bar,buttons,Dock.Right);
+            var brand=Brand();brand.Margin=new Thickness(16,0,12,0);DockChild(bar,brand,Dock.Left);
+        }
+        var actions=Row();
+        if(IsQuick){
+            actions.Children.Add(Bare("\uE892","上一个",()=>Step(-1)));
+            actions.Children.Add(Bare("\uE893","下一个",()=>Step(1)));
+            actions.Children.Add(Bare(slideTimer.IsEnabled?"\uE769":"\uE768","自动播放",()=>{if(slideTimer.IsEnabled)slideTimer.Stop();else slideTimer.Start();RefreshTheme(true);}));
+            actions.Children.Add(Bare("\uE80A","索引表",ToggleGallery));
+            actions.Children.Add(Bare(QuickEditing?"\uE73E":"\uE70F",QuickEditing?"结束编辑":"编辑与标记",QuickEdit));
+            actions.Children.Add(Bare("\uE72D","共享",Share));
+            actions.Children.Add(Ui.Action("打开",Promote));
+        }else{
+            if(CurrentFile!=null){
+                if(!Theme.Fluent)actions.Children.Add(Bare("\uE8E5","打开文件  Ctrl+O",()=>Pick()));
+                actions.Children.Add(Bare("\uE78C","另存为  Ctrl+S",async()=>{if(CurrentFile?.View is {} view)await view.SaveAsAsync();}));
+                actions.Children.Add(Bare("\uE946","文件信息  Ctrl+I",FileInfoPanel));
+                actions.Children.Add(Bare("\uE72D","共享",Share));
+            }
+            actions.Children.Add(Bare("\uE713","设置  Ctrl+,",ShowSettings));
+            actions.Children.Add(Bare("\uE712","更多",()=>ShowMenu(actions)));
+        }
+        if(Theme.Glass && actions.Children.Count>=4){
+            var leftGroup=Row();
+            int count=IsQuick?4:2;
+            for(int index=0;index<count;index++){
+                var item=actions.Children[0];actions.Children.RemoveAt(0);leftGroup.Children.Add(item);
+            }
+            var pair=Row();pair.Margin=new Thickness(0,0,4,0);
+            var main=Lens(leftGroup);main.Margin=new Thickness(0,0,10,0);
+            pair.Children.Add(main);pair.Children.Add(Lens(actions));DockChild(bar,pair,Dock.Right);
+        }else{
+        var group=Lens(actions);group.VerticalAlignment=VerticalAlignment.Center;group.Margin=new Thickness(8,0,8,0);
+        DockChild(bar,group,Dock.Right);
+        }
+        if(CurrentFile!=null&&!IsQuick&&Theme.Fluent){
+            var strip=TabStrip(false);
+            strip.Margin=new Thickness(0,6,58,0);
+            bar.Children.Add(strip);
+        }else {
+            if(CurrentFile!=null&&!IsQuick&&!Theme.Fluent){
+                var nav=Bare("\uE700",Theme.Glass?"所有标签页":"显示或隐藏文件列表",()=>{if(Theme.Glass)ToggleGallery();else{sidebarHidden=!sidebarHidden;RefreshTheme(true);}});
+                var n=Lens(nav);n.VerticalAlignment=VerticalAlignment.Center;n.Margin=new Thickness(0,0,10,0);
+                DockChild(bar,n,Dock.Left);
+            }
+            heading=Ui.Label(CurrentFile?.Name??"ViewEverything",Theme.Glass?15:14,FontWeights.SemiBold);
+            heading.IsHitTestVisible=false;
+            bar.Children.Add(heading);
+        }
+        return bar;
+    }
+    void Maximize(){
+        if(fullscreen){FullScreen();return;}
+        WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized;
+        RefreshTheme(true);
+    }
+    static FrameworkElement Brand(){
+        var icon=new Image{Width=24,Height=24,Source=BitmapFrame.Create(new Uri("pack://application:,,,/app.ico"))};
+        return icon;
+    }
+    static Button Light(string color,string title,string glyph,Action action){
+        var b=Bare(glyph,title,action);b.Margin=new Thickness(0);b.Height=28;b.Width=21;b.MinHeight=0;
+        var g=new Grid{Width=14,Height=14};g.Children.Add(new Ellipse{Fill=Theme.Paint(color),Stroke=Theme.Paint("#20000000"),StrokeThickness=1});
+        var mark=Ui.Glyph(glyph,8);mark.Foreground=Theme.Paint("#8A000000");mark.Visibility=Visibility.Hidden;
+        g.Children.Add(mark);b.Content=g;
+        b.MouseEnter+=(_,_)=>mark.Visibility=Visibility.Visible;
+        b.MouseLeave+=(_,_)=>mark.Visibility=Visibility.Hidden;
+        return b;
+    }
+    ScrollViewer TabStrip(bool vertical){
+        tabs=new StackPanel{Orientation=vertical?Orientation.Vertical:Orientation.Horizontal};
+        tabScroll=new ScrollViewer{Content=tabs,VerticalScrollBarVisibility=vertical?ScrollBarVisibility.Auto:ScrollBarVisibility.Disabled,
+            HorizontalScrollBarVisibility=vertical?ScrollBarVisibility.Disabled:ScrollBarVisibility.Hidden,VerticalContentAlignment=VerticalAlignment.Center,Focusable=false};
+        if(!vertical)tabScroll.PreviewMouseWheel+=(_,e)=>{tabScroll?.ScrollToHorizontalOffset(tabScroll.HorizontalOffset-e.Delta);e.Handled=true;};
+        return tabScroll;
+    }
+    internal void RefreshTabs()
+    {
+        Title=CurrentFile==null?"ViewEverything":CurrentFile.Name+(CurrentFile.Dirty?" •":"")+(IsQuick?" — 快速预览":" — ViewEverything");
+        if(heading!=null)heading.Text=(CurrentFile?.Name??"ViewEverything")+(CurrentFile?.Dirty==true?"  •":"");
+        if(tabs==null)return;
+        tabs.Children.Clear();tabBodies.Clear();
+        foreach(var d in Documents){
+            var selected=d==CurrentFile;
+            var box=new Border{Height=VerticalTabs?(App.Settings.compact?34:41):34,CornerRadius=Theme.Fluent?new CornerRadius(8,8,0,0):new CornerRadius(Theme.Glass?15:6),
+                Margin=VerticalTabs?new Thickness(0,1,0,3):new Thickness(1,0,1,0),ToolTip=d.Path,
+                Background=selected?Theme.Brush("Panel"):Brushes.Transparent};
+            if(tabs.Orientation==Orientation.Horizontal){box.Width=Theme.Fluent?174:Math.Clamp((ActualWidth-45)/Documents.Count,130,235);}
+            tabBodies[d]=box;
+            var row=new DockPanel{Margin=new Thickness(10,0,4,0)};
+            var close=Bare("\uE8BB","关闭标签  Ctrl+W",()=>CloseFile(d));close.Content=Ui.Glyph("\uE8BB",10);
+            close.Height=24;close.MinHeight=0;close.Width=24;close.Margin=new Thickness(0);
+            close.Opacity=selected?1:0;
+            DockChild(row,close,Dock.Right);
+            var type=Ui.Glyph(FileGlyph(d.Path),15);type.Margin=new Thickness(0,0,8,0);type.Foreground=Theme.Brush(selected?"Accent":"Muted");
+            DockChild(row,type,Dock.Left);
+            var title=Ui.Label((d.Dirty?"•  ":"")+d.Name,13,selected?FontWeights.SemiBold:FontWeights.Normal);title.Foreground=Theme.Brush("Ink");
+            row.Children.Add(title);box.Child=row;
+            box.MouseEnter+=(_,_)=>{if(!selected)box.Background=Theme.Brush("Hover");close.Opacity=1;};
+            box.MouseLeave+=(_,_)=>{if(!selected){box.Background=Brushes.Transparent;close.Opacity=0;}};
+            box.ContextMenu=TabMenu(d);
+            TrackDrag(box,d);
+            tabs.Children.Add(box);
+            if(selected)box.Loaded+=(_,_)=>box.BringIntoView();
+        }
+        if(!VerticalTabs||tabs.Orientation==Orientation.Horizontal)tabs.Children.Add(Bare("\uE710","打开新标签  Ctrl+O",()=>Pick()));
+    }
+    static string FileGlyph(string path)=>Path.GetExtension(path).ToLowerInvariant() switch{
+        ".pdf"=>"\uEA90",".png" or ".jpg" or ".jpeg" or ".webp" or ".heic" or ".gif"=>"\uEB9F",
+        ".mp4" or ".mov" or ".mkv"=>"\uE714",".mp3" or ".flac" or ".wav"=>"\uE8D6",
+        ".zip" or ".7z" or ".rar"=>"\uF012",".xlsx" or ".csv" or ".xls"=>"\uE80A",_=>"\uE8A5"};
+    static void Entry(ContextMenu menu,string label,Action action,string hint="",bool enabled=true)
+    {
+        var item=new MenuItem{Header=label,InputGestureText=hint,IsEnabled=enabled};
+        item.Click+=(_,_)=>action();menu.Items.Add(item);
+    }
+    ContextMenu TabMenu(Document d){
+        var menu=new ContextMenu{FontSize=14};
+        Entry(menu,"移至新窗口",()=>Detach(d,false));
+        foreach(var w in App.Editors.Where(w=>w!=this)) Entry(menu,"移至  "+(w.CurrentFile?.Name??"空白窗口"),()=>w.MoveHere(d));
+        Entry(menu,"合并所有窗口",MergeAll,"",App.Editors.Count>1);
+        menu.Items.Add(new Separator());
+        Entry(menu,"复制路径",()=>Clipboard.SetText(d.Path));
+        Entry(menu,"在文件夹中显示",()=>RevealFile(d.Path));
+        Entry(menu,"关闭其他标签",()=>{foreach(var f in Documents.Where(x=>x!=d).ToArray())CloseFile(f);});
+        Entry(menu,"关闭",()=>CloseFile(d),"Ctrl+W");
+        return menu;
+    }
+    void ShowMenu(FrameworkElement anchor){
+        var menu=new ContextMenu{PlacementTarget=anchor,Placement=PlacementMode.Bottom,FontSize=14};
+        Entry(menu,"打开文件…",()=>Pick(),"Ctrl+O");
+        Entry(menu,"在新窗口中打开…",()=>Pick(true),"Ctrl+Shift+O");
+        Entry(menu,"新建窗口",()=>App.NewWindow().Raise(),"Ctrl+N");
+        Entry(menu,"合并所有窗口",MergeAll,"",App.Editors.Count>1);
+        if(CurrentFile is {} d){
+            Entry(menu,"移至新窗口",()=>Detach(d,false));
+            Entry(menu,"所有标签页",ToggleGallery);
+            menu.Items.Add(new Separator());
+            Entry(menu,"在文件夹中显示",()=>RevealFile(d.Path));
+            Entry(menu,"复制路径",()=>Clipboard.SetText(d.Path));
+            Entry(menu,"关闭文件",()=>CloseFile(d),"Ctrl+W");
+        }
+        Entry(menu,"全屏",FullScreen,"F11");
+        Entry(menu,"退出 ViewEverything",App.Quit);
+        menu.IsOpen=true;
+    }
+    static void RevealFile(string path){
+        var info=new ProcessStartInfo("explorer.exe"){UseShellExecute=false};info.ArgumentList.Add("/select,"+path);Process.Start(info);
+    }
+    void Share(){
+        if(CurrentFile==null)return;
+        var menu=new ContextMenu{Placement=PlacementMode.MousePoint};
+        var path=CurrentFile.Path;
+        Entry(menu,"复制文件",()=>{var list=new System.Collections.Specialized.StringCollection{path};Clipboard.SetFileDropList(list);});
+        Entry(menu,"复制路径",()=>Clipboard.SetText(path));
+        Entry(menu,"另存副本…",async()=>{var dest=Ui.Save(this,Path.GetFileName(path));if(dest!=null)try{await Ui.Write(dest,async output=>{await using var file=File.OpenRead(path);await file.CopyToAsync(output);});}catch(Exception ex){Ui.Error(ex);}});
+        menu.IsOpen=true;
+    }
+
+    FrameworkElement Home()
+    {
+        var grid=new Grid();
+        var stack=new StackPanel{VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,0,0,40)};
+        var icon=Ui.Glyph("\uE8E5",52);icon.Foreground=Theme.Brush("Accent");icon.Margin=new Thickness(0,4,0,17);
+        stack.Children.Add(icon);
+        var title=Ui.Label("拖入文件",28,FontWeights.SemiBold);title.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(title);
+        var action=Ui.Action("打开文件",()=>Pick(),"Ctrl+O");
+        action.Width=144;action.Height=42;action.Margin=new Thickness(0,22,0,0);action.FontWeight=FontWeights.SemiBold;
+        action.SetResourceReference(StyleProperty,"Plain");action.Background=Theme.Brush("Accent");action.Foreground=Brushes.White;
+        stack.Children.Add(action);
+        if(App.Recent.Count>0){
+            var recent=Ui.Action("最近打开  ⌄",()=>{
+                var menu=new ContextMenu{Placement=PlacementMode.MousePoint};
+                foreach(var file in App.Recent.ToArray())Entry(menu,Path.GetFileName(file),()=>App.Open([file],this));
+                menu.Items.Add(new Separator());Entry(menu,"清除记录",()=>{App.Recent.Clear();App.PersistRecent();RefreshTheme(true);});menu.IsOpen=true;
+            });
+            recent.Margin=new Thickness(0,8,0,0);recent.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(recent);
+        }
+        if(Theme.Glass){
+
+            var group=Lens(new Border{Padding=new Thickness(52,37,52,37),Child=stack},40);
+            title.Foreground=Theme.Paint("#122B3B");icon.Foreground=Theme.Paint("#15354D");
+            stack.Margin=new Thickness(0);group.VerticalAlignment=VerticalAlignment.Center;group.HorizontalAlignment=HorizontalAlignment.Center;
+            shell.Children.Add(group);
+        }else grid.Children.Add(stack);
+        return grid;
+    }
+}

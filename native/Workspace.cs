@@ -1,0 +1,405 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shell;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Drawing=System.Drawing;
+using Forms=System.Windows.Forms;
+
+namespace ViewEverything.Native;
+
+internal sealed class Document : IDisposable
+{
+    internal string Path {get;}
+    internal IDocumentView? View;
+    internal string Name=>System.IO.Path.GetFileName(Path);
+    internal bool Dirty=>View?.IsDirty==true;
+    internal Workspace Owner;
+    internal DateTime LastUse;
+    internal Document(Workspace owner,string path){Path=path;Owner=owner;}
+    internal FrameworkElement Activate()
+    {
+        LastUse=DateTime.UtcNow;
+        if(View==null){
+            try{View=Readers.Create(Path,Owner.IsQuick&&!Owner.QuickEditing);}
+            catch(Exception e){View=new FailureView(Path,e);}
+            View.DirtyChanged+=Update;
+        }
+        return (FrameworkElement)View;
+    }
+    void Update(object? sender,EventArgs e)=>Owner.RefreshTabs();
+    public void Dispose(){
+        if(View==null)return;
+        View.DirtyChanged-=Update;View.Dispose();View=null;
+    }
+}
+internal sealed class FailureView:DocumentView
+{
+    internal FailureView(string path,Exception ex):base(path,true){
+        Layout.Children.Add(new TextBlock{Text=ex.Message,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(36),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
+    }
+}
+
+internal sealed partial class Workspace : Window
+{
+    internal List<Document> Documents {get;}=new();
+    internal Document? CurrentFile {get;private set;}
+    internal readonly bool IsQuick;
+    internal bool QuickEditing {get;private set;}
+    Desktop App=>Desktop.Instance;
+    readonly Grid root=new(){ClipToBounds=true};
+    readonly Grid scene=new();
+    readonly Grid shell=new();
+    readonly Border host=new(){ClipToBounds=true};
+    readonly List<GlassPanel> lenses=new();
+    readonly DispatcherTimer slideTimer=new(){Interval=TimeSpan.FromSeconds(3.5)};
+    readonly DispatcherTimer idle=new(){Interval=TimeSpan.FromSeconds(35)};
+    readonly Dictionary<Document,Border> tabBodies=new();
+    StackPanel? tabs;
+    Border? settings;
+    TextBlock? heading;
+    ScrollViewer? tabScroll;
+    bool forced,closing,fullscreen,gridVisible;
+    Rect origin,destination,normal;
+    WindowState beforeFull;
+    string[]? selectedFiles;
+    string[]? directory;
+    int sequence;
+    const string DragId="ViewEverything.Native.Tab";
+    static Document? dragging;
+    [DllImport("user32.dll")]static extern bool SetForegroundWindow(nint handle);
+    [DllImport("user32.dll")]static extern nint WindowFromPoint(Drawing.Point point);
+    [DllImport("user32.dll")]static extern nint GetAncestor(nint window,uint flags);
+    [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(nint h,int key,ref int value,int size);
+
+    internal Workspace(bool quick)
+    {
+        IsQuick=quick;
+        Title=quick?"快速预览":"ViewEverything";
+        WindowStyle=WindowStyle.None;
+        ResizeMode=ResizeMode.CanResize;
+        WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=0,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0),UseAeroCaptionButtons=false});
+        ShowInTaskbar=!quick;
+        FontFamily=new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
+        FontSize=14;
+        TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+        UseLayoutRounding=true;SnapsToDevicePixels=true;
+        var area=SystemParameters.WorkArea;
+        Width=Math.Min(1130,area.Width*.89);Height=Math.Min(754,area.Height*.89);
+        Left=area.Left+(area.Width-Width)/2+App.Editors.Count%6*16;
+        Top=area.Top+(area.Height-Height)/2+App.Editors.Count%6*14;
+        MinWidth=quick?90:580;MinHeight=quick?64:390;
+        Content=root;
+        AllowDrop=true;
+        PreviewDragOver+=OnDrag;
+        PreviewDrop+=OnDrop;
+        PreviewKeyDown+=Keys;
+        SourceInitialized+=(_,_)=>{var h=new WindowInteropHelper(this).Handle;int radius=2;DwmSetWindowAttribute(h,33,ref radius,4);};
+        Closing+=OnClosing;
+        Closed+=(_,_)=>{
+            idle.Stop();slideTimer.Stop();host.Child=null;
+            foreach(var d in Documents)d.Dispose();Documents.Clear();
+        };
+        slideTimer.Tick+=(_,_)=>Step(1);
+        idle.Tick+=(_,_)=>TrimIdle();
+        if(!quick)idle.Start();
+        RefreshTheme(true);
+    }
+
+    internal void Raise()
+    {
+        if(!IsVisible)Show();
+        if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+        Activate();SetForegroundWindow(new WindowInteropHelper(this).Handle);
+    }
+
+    internal Document? FindFile(string path)=>Documents.FirstOrDefault(f=>string.Equals(f.Path,path,StringComparison.OrdinalIgnoreCase));
+    internal void Add(string path)
+    {
+        var d=new Document(this,path);
+        Documents.Add(d);
+        Select(d);
+    }
+    internal void Select(Document d)
+    {
+        if(!Documents.Contains(d))return;
+        if(CurrentFile==d&&host.Child!=null){RefreshTabs();return;}
+        var previous=CurrentFile;
+        CurrentFile=d;
+        host.Child=d.Activate();
+        if(previous!=d){
+            RefreshTheme(true);
+            Theme.Reveal(host);
+            TrimIdle();
+        }
+        RefreshTabs();
+    }
+    void TrimIdle()
+    {
+        if(IsQuick)return;
+        var total=GC.GetGCMemoryInfo();
+        var low=total.MemoryLoadBytes>total.HighMemoryLoadThresholdBytes*.8;
+        int warm=low?0:2;
+        foreach(var d in Documents.Where(x=>x!=CurrentFile&&x.View!=null&&!x.Dirty).OrderByDescending(x=>x.LastUse)){
+            if(warm--<=0||DateTime.UtcNow-d.LastUse>TimeSpan.FromMinutes(2)||new FileInfo(d.Path) is {Exists:true,Length:>16777216})d.Dispose();
+        }
+    }
+    internal bool CanClose()=>Documents.All(Confirm);
+    bool Confirm(Document d)
+    {
+        if(!d.Dirty)return true;
+        Select(d);
+        return MessageBox.Show(this,$"放弃对“{d.Name}”的更改？","未保存的更改",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;
+    }
+    void OnClosing(object? sender,CancelEventArgs e)
+    {
+        if(!forced&&!CanClose())e.Cancel=true;
+    }
+    internal void ForceClose(){forced=true;Close();}
+    internal void CloseFile(Document d)
+    {
+        if(!Confirm(d))return;
+        Remove(d,false);d.Dispose();
+    }
+    void Remove(Document d,bool transfer)
+    {
+        int index=Documents.IndexOf(d);if(index<0)return;
+        Documents.RemoveAt(index);
+        if(d==CurrentFile){
+            host.Child=null;CurrentFile=null;
+            if(Documents.Count>0)Select(Documents[Math.Min(index,Documents.Count-1)]);
+            else if(transfer){ForceClose();return;}
+            else RefreshTheme(true);
+        }
+        RefreshTabs();
+    }
+    internal void MoveHere(Document d,int index=-1)
+    {
+        var old=d.Owner;
+        if(old==this){
+            if(index<0)index=Documents.Count;
+            if(Documents.IndexOf(d)<index)index--;
+            Documents.Remove(d);
+        }else{
+            old.Remove(d,true);
+            d.Owner=this;
+        }
+        Documents.Insert(index<0?Documents.Count:Math.Clamp(index,0,Documents.Count),d);
+        Select(d);Raise();
+    }
+    internal void MergeAll()
+    {
+        var chosen=CurrentFile;
+        foreach(var d in App.Editors.Where(w=>w!=this).SelectMany(w=>w.Documents).ToArray())MoveHere(d);
+        if(chosen!=null)Select(chosen);
+    }
+    internal Workspace Detach(Document d,bool pointer)
+    {
+        var w=App.NewWindow();
+        if(pointer){
+            var p=Forms.Cursor.Position;
+            var area=Forms.Screen.FromPoint(p).WorkingArea;
+            var scale=VisualTreeHelper.GetDpi(this);
+            w.Left=Math.Clamp((double)p.X-135,area.Left,Math.Max(area.Left,area.Right-360))/scale.DpiScaleX;
+            w.Top=Math.Clamp((double)p.Y-25,area.Top,Math.Max(area.Top,area.Bottom-200))/scale.DpiScaleY;
+        }
+        w.MoveHere(d);return w;
+    }
+    void OnDrag(object sender,DragEventArgs e)
+    {
+        if(IsQuick||settings!=null)return;
+        if(dragging!=null&&e.Data.GetDataPresent(DragId))e.Effects=DragDropEffects.Move;
+        else if(e.Data.GetDataPresent(DataFormats.FileDrop))e.Effects=DragDropEffects.Copy;
+        else return;
+        e.Handled=true;
+    }
+    void OnDrop(object sender,DragEventArgs e)
+    {
+        if(IsQuick)return;
+        if(dragging is {} d&&e.Data.GetDataPresent(DragId)){
+            int index=-1;
+            foreach(var pair in tabBodies){
+                var p=e.GetPosition(pair.Value);
+                if(p.X<0||p.X>pair.Value.ActualWidth||p.Y<0||p.Y>pair.Value.ActualHeight)continue;
+                var after=VerticalTabs?p.Y>pair.Value.ActualHeight/2:p.X>pair.Value.ActualWidth/2;
+                index=Documents.IndexOf(pair.Key)+(after?1:0);break;
+            }
+            e.Effects=DragDropEffects.Move;e.Handled=true;
+            Dispatcher.BeginInvoke(()=>MoveHere(d,index));
+        }else if(e.Data.GetData(DataFormats.FileDrop) is string[] paths){
+            e.Handled=true;App.Open(paths,this);
+        }
+    }
+
+    void TrackDrag(Border tab,Document d)
+    {
+        Point? start=null;
+        tab.PreviewMouseLeftButtonDown+=(_,e)=>{start=e.GetPosition(tab);};
+        tab.MouseLeftButtonUp+=(_,_)=>{if(start!=null)Select(d);start=null;};
+        tab.MouseDown+=(_,e)=>{if(e.ChangedButton==MouseButton.Middle){e.Handled=true;CloseFile(d);}};
+        tab.MouseMove+=(_,e)=>{
+            if(start==null||e.LeftButton!=MouseButtonState.Pressed||dragging!=null)return;
+            if((e.GetPosition(tab)-start.Value).Length<7)return;
+            start=null;dragging=d;
+            var cancel=false;
+            void Continue(object sender,QueryContinueDragEventArgs args){if(args.EscapePressed)cancel=true;}
+            tab.QueryContinueDrag+=Continue;
+            try{
+                var result=DragDrop.DoDragDrop(tab,new DataObject(DragId,d.Path),DragDropEffects.Move);
+                if(result==DragDropEffects.None&&!cancel&&d.Owner==this){
+                    nint window=GetAncestor(WindowFromPoint(Forms.Cursor.Position),2);
+                    var target=App.Editors.FirstOrDefault(w=>new WindowInteropHelper(w).Handle==window);
+                    if(target!=null)target.MoveHere(d);
+                    else Detach(d,true);
+                }
+            }finally{dragging=null;tab.QueryContinueDrag-=Continue;}
+        };
+    }
+
+    internal void ShowQuick(string[] paths,Drawing.Rectangle source)
+    {
+        sequence++;closing=false;directory=null;
+        selectedFiles=paths.Length>1?paths:null;
+        var screen=Forms.Screen.FromRectangle(source).WorkingArea;
+        var handle=new WindowInteropHelper(this).EnsureHandle();
+        var scale=VisualTreeHelper.GetDpi(this);
+        var sx=scale.DpiScaleX;var sy=scale.DpiScaleY;
+        double w=Math.Min(970,screen.Width*.85/sx),h=Math.Min(710,screen.Height*.84/sy);
+        destination=new Rect((screen.Left+screen.Width*.5)/sx-w/2,(screen.Top+screen.Height*.5)/sy-h/2,w,h);
+        origin=new Rect((source.Left+source.Width*.5)/sx-56,(source.Top+source.Height*.5)/sy-40,112,80);
+        ShowOne(paths[0]);Raise();
+        ZoomWindow(false);
+    }
+    void QuickEdit()
+    {
+        if(CurrentFile is not {} doc || !IsQuick || !Confirm(doc))return;
+        slideTimer.Stop();
+        QuickEditing=!QuickEditing;
+        host.Child=null;doc.Dispose();
+        host.Child=doc.Activate();RefreshTheme(true);
+    }
+    void Promote()
+    {
+        if(CurrentFile is not {} doc)return;
+        if(QuickEditing){
+            var editor=App.ActiveEditor??App.NewWindow();
+            editor.MoveHere(doc);
+        }else App.Open([doc.Path]);
+    }
+    void ShowOne(string path)
+    {
+        if(!File.Exists(path))return;
+        if(CurrentFile is {} old&&!Confirm(old)){slideTimer.Stop();return;}
+        QuickEditing=false;
+        host.Child=null;CurrentFile=null;
+        foreach(var d in Documents)d.Dispose();
+        Documents.Clear();Add(path);
+    }
+    internal void Step(int direction)
+    {
+        if(!IsQuick||CurrentFile==null||closing)return;
+        var path=CurrentFile.Path;
+        var seq=++sequence;
+        _=Navigate();
+        async Task Navigate(){
+            try{
+                string[] ordered=selectedFiles??directory??await Task.Run(()=>Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*",new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.Hidden|FileAttributes.System}).Order(StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,System.Globalization.CompareOptions.NumericOrdering|System.Globalization.CompareOptions.IgnoreCase)).ToArray());
+                if(closing||seq!=sequence||ordered.Length==0)return;
+                directory=ordered;
+                var index=Array.FindIndex(ordered,p=>string.Equals(path,p,StringComparison.OrdinalIgnoreCase));
+                for(int j=1;j<=ordered.Length;j++){
+                    var next=ordered[(index+direction*j+ordered.Length*2)%ordered.Length];
+                    if(File.Exists(next)){ShowOne(next);return;}
+                }
+            }catch(IOException){slideTimer.Stop();}
+            catch(UnauthorizedAccessException){slideTimer.Stop();}
+        }
+    }
+    internal void Dismiss()
+    {
+        if(closing)return;
+        if(!IsQuick){Close();return;}
+        if(!CanClose())return;
+        closing=true;sequence++;slideTimer.Stop();
+        if(fullscreen)FullScreen();
+        destination=new Rect(Left,Top,ActualWidth,ActualHeight);
+        ZoomWindow(true);
+    }
+    void ZoomWindow(bool reverse)
+    {
+        var from=reverse?destination:origin;var to=reverse?origin:destination;
+        var time=TimeSpan.FromMilliseconds(Theme.Motion?(reverse?145:Theme.Glass?260:190):0);
+        var ease=new CubicEase{EasingMode=reverse?EasingMode.EaseIn:EasingMode.EaseOut};
+        void Move(DependencyProperty dp,double a,double b){
+            SetCurrentValue(dp,b);
+            BeginAnimation(dp,new DoubleAnimation(a,b,time){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        }
+        Move(LeftProperty,from.X,to.X);Move(TopProperty,from.Y,to.Y);Move(WidthProperty,from.Width,to.Width);Move(HeightProperty,from.Height,to.Height);
+        var fade=new DoubleAnimation(reverse?1:.1,reverse?0:1,time){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
+        if(reverse)fade.Completed+=(_,_)=>{if(closing&&IsVisible)ForceClose();};
+        BeginAnimation(OpacityProperty,fade);
+    }
+    internal void ToggleMediaFullscreen()=>FullScreen();
+    void FullScreen()
+    {
+        if(!fullscreen){
+            beforeFull=WindowState;WindowState=WindowState.Normal;
+            normal=new Rect(Left,Top,Width,Height);
+            var r=Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle).Bounds;
+            var dpi=VisualTreeHelper.GetDpi(this);
+            Left=r.X/dpi.DpiScaleX;Top=r.Y/dpi.DpiScaleY;Width=r.Width/dpi.DpiScaleX;Height=r.Height/dpi.DpiScaleY;
+            fullscreen=true;
+        }else{
+            Left=normal.X;Top=normal.Y;Width=normal.Width;Height=normal.Height;
+            WindowState=beforeFull;fullscreen=false;
+        }
+        RefreshTheme(true);
+    }
+    void Pick(bool split=false)
+    {
+        var dlg=new OpenFileDialog{Multiselect=true,Title="打开文件"};
+        if(dlg.ShowDialog(this)==true)App.Open(dlg.FileNames,this,split?true:null);
+    }
+    void Keys(object sender,KeyEventArgs e)
+    {
+        if(e.Key==Key.Escape){
+            if(settings!=null)HideSettings();
+            else if(gridVisible)ToggleGallery();
+            else if(fullscreen)FullScreen();
+            else if(IsQuick)Dismiss();
+            else return;
+            e.Handled=true;return;
+        }
+        if(settings!=null)return;
+        if(e.Key==Key.F11){FullScreen();e.Handled=true;return;}
+        if(IsQuick){
+            if(e.Key is Key.Left or Key.Right&&!QuickEditing&&Keyboard.FocusedElement is not TextBox {IsReadOnly:false}){Step(e.Key==Key.Left?-1:1);e.Handled=true;}
+            if(e.Key==Key.Enter&&CurrentFile!=null&&!QuickEditing){Promote();e.Handled=true;}
+            return;
+        }
+        if(!Keyboard.Modifiers.HasFlag(ModifierKeys.Control))return;
+        var shift=Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+        switch(e.Key){
+            case Key.O:Pick(shift);break;
+            case Key.N:App.NewWindow().Raise();break;
+            case Key.W:if(CurrentFile!=null)CloseFile(CurrentFile);else Close();break;
+            case Key.S:if(CurrentFile?.View is {} v)_=v.SaveAsAsync();break;
+            case Key.I:FileInfoPanel();break;
+            case Key.OemComma:ShowSettings();break;
+            case Key.Tab:if(CurrentFile!=null)Select(Documents[(Documents.IndexOf(CurrentFile)+(shift?-1:1)+Documents.Count)%Documents.Count]);break;
+            default:return;
+        }
+        e.Handled=true;
+    }
+}
