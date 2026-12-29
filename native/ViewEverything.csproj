@@ -21,10 +21,10 @@
     <PackageReference Include="Markdig" Version="0.41.3" />
     <PackageReference Include="ExcelDataReader" Version="3.8.0" />
     <PackageReference Include="AssimpNetter" Version="6.0.5" />
-    <PackageReference Include="OpenMcdf" Version="3.1.0" />
+    <PackageReference Include="OpenMcdf" Version="3.4.0" />
     <EmbeddedResource Include="Glass/Shaders/*.ps" LogicalName="ViewEverything.Native.Glass.%(Filename)%(Extension)" />
-    <None Update="Glass/LICENSE*" CopyToOutputDirectory="PreserveNewest" />
-    <Resource Include="Tide.png" />
+    <None Update="Notices/*.txt" TargetPath="licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Glass/LICENSE*" TargetPath="licenses/LiquidGlass.txt" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="../app.ico" Link="app.ico" />
   </ItemGroup>
   <Import Project="Images/Images.props"/>

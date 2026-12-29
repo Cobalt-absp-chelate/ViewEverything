@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -38,6 +39,9 @@ internal sealed class PdfPageSurface : FrameworkElement
     internal Action<PdfField>? FieldRequested { get; set; }
     internal Action<Point>? PlaceRequested { get; set; }
     internal Action<Rect>? CropRequested { get; set; }
+    internal int PlaceholderPageNumber { get; set; }
+    internal ImageSource? PlaceholderImage { get; set; }
+    internal string? PlaceholderError { get; set; }
     internal event Action? SelectionChanged;
 
     internal PdfTool Tool
@@ -76,6 +80,7 @@ internal sealed class PdfPageSurface : FrameworkElement
 
     internal void Find((int Start, int Length)? range)
     {
+        if (_search == range) return;
         _search = range;
         InvalidateVisual();
     }
@@ -146,7 +151,22 @@ internal sealed class PdfPageSurface : FrameworkElement
         base.OnRender(drawing);
         var rect = new Rect(RenderSize);
         drawing.DrawRectangle(Brushes.White, null, rect);
-        if (_snapshot == null) return;
+        if (_snapshot == null)
+        {
+            if (PlaceholderImage != null && PlaceholderError == null)
+            {
+                drawing.DrawImage(PlaceholderImage, rect);
+                return;
+            }
+            if (PlaceholderPageNumber > 0 && rect.Width > 60 && rect.Height > 38)
+            {
+                string label = PlaceholderError ?? $"第 {PlaceholderPageNumber} 页";
+                var formatted = new FormattedText(label, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI"), 12, Brushes.SlateGray, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                drawing.DrawText(formatted, new Point((rect.Width - formatted.Width) / 2, (rect.Height - formatted.Height) / 2));
+            }
+            return;
+        }
         drawing.PushClip(new RectangleGeometry(rect));
         drawing.DrawImage(_snapshot.Bitmap, rect);
         PaintRange(drawing, _search, SearchInk);

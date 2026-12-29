@@ -14,12 +14,13 @@ namespace ViewEverything.Native;
 internal sealed record OfficeTextStyle(double? Size = null, string? Font = null, Color? Color = null,
     bool? Bold = null, bool? Italic = null, bool? Underline = null, TextAlignment? Align = null,
     double? Before = null, double? After = null, double? Left = null, double? Right = null,
-    double? Indent = null, double? Line = null, Color? Background = null)
+    double? Indent = null, double? Line = null, Color? Background = null, bool? BreakBefore = null)
 {
     internal OfficeTextStyle Overlay(OfficeTextStyle next) => new(next.Size ?? Size, next.Font ?? Font,
         next.Color ?? Color, next.Bold ?? Bold, next.Italic ?? Italic, next.Underline ?? Underline,
         next.Align ?? Align, next.Before ?? Before, next.After ?? After, next.Left ?? Left,
-        next.Right ?? Right, next.Indent ?? Indent, next.Line ?? Line, next.Background ?? Background);
+        next.Right ?? Right, next.Indent ?? Indent, next.Line ?? Line, next.Background ?? Background,
+        next.BreakBefore ?? BreakBefore);
 }
 
 internal sealed class OfficeText(string part, XObject source)
@@ -45,7 +46,7 @@ internal sealed class OfficeText(string part, XObject source)
 
 internal abstract record OfficeBlock;
 internal sealed record OfficeInline(string Text, OfficeTextStyle Style, OfficeText? Editable = null,
-    BitmapSource? Image = null, double Width = 0, double Height = 0, bool Break = false)
+    BitmapSource? Image = null, double Width = 0, double Height = 0, bool Break = false, bool PageBreak = false)
 {
     internal string Value => Editable?.Value ?? Text;
 }
@@ -183,7 +184,8 @@ internal sealed partial class OfficeModel : IDisposable
             switch (element.Name.LocalName)
             {
                 case "p":
-                    yield return WordParagraph(part, element);
+                    foreach (var paragraph in SplitPageBreaks(WordParagraph(part, element)))
+                        yield return paragraph;
                     break;
                 case "tbl":
                     var widths = element.Child("tblGrid").Children("gridCol").Select(column => Twip(column.Attr("w"), 90)).ToArray();
@@ -235,7 +237,7 @@ internal sealed partial class OfficeModel : IDisposable
                 else if (element.Name.LocalName == "tab")
                     inlines.Add(new OfficeInline("\t", format));
                 else if (element.Name.LocalName is "br" or "cr")
-                    inlines.Add(new OfficeInline("", format, Break: true));
+                    inlines.Add(new OfficeInline("", format, Break: true, PageBreak: element.Attr("type") == "page"));
                 else if (element.Name.LocalName == "noBreakHyphen")
                     inlines.Add(new OfficeInline("\u2011", format));
                 else if (element.Name.LocalName is "drawing" or "pict")
@@ -252,7 +254,33 @@ internal sealed partial class OfficeModel : IDisposable
                 }
             }
         }
-        return new OfficeParagraph(style, inlines, prefix, On(properties.Child("pageBreakBefore")));
+        return new OfficeParagraph(style, inlines, prefix, style.BreakBefore == true);
+    }
+
+    private static IEnumerable<OfficeParagraph> SplitPageBreaks(OfficeParagraph paragraph)
+    {
+        if (!paragraph.Inlines.Any(inline => inline.PageBreak))
+        {
+            yield return paragraph;
+            yield break;
+        }
+        bool newPage = paragraph.PageBreak;
+        string prefix = paragraph.Prefix;
+        var fragments = new List<OfficeInline>();
+        foreach (var inline in paragraph.Inlines)
+        {
+            if (inline.PageBreak)
+            {
+                if (fragments.Count > 0 || newPage)
+                    yield return paragraph with { Inlines = fragments.ToArray(), Prefix = prefix, PageBreak = newPage };
+                newPage = true;
+                prefix = "";
+                fragments.Clear();
+            }
+            else
+                fragments.Add(inline);
+        }
+        yield return paragraph with { Inlines = fragments, Prefix = prefix, PageBreak = newPage };
     }
 
     private OfficeTextStyle WordNamedStyle(string? id, int depth)
@@ -282,7 +310,8 @@ internal sealed partial class OfficeModel : IDisposable
             Left: NullableTwip(indent.Attr("left") ?? indent.Attr("start")),
             Right: NullableTwip(indent.Attr("right") ?? indent.Attr("end")),
             Indent: first is not null ? NullableTwip(first) : hanging is not null ? -Twip(hanging) : null,
-            Line: NullableTwip(line), Background: OfficeXml.Color(properties.Child("shd").Attr("fill")));
+            Line: NullableTwip(line), Background: OfficeXml.Color(properties.Child("shd").Attr("fill")),
+            BreakBefore: MaybeOn(properties.Child("pageBreakBefore")));
     }
 
     private string WordBullet(XElement? properties, out int level)
@@ -433,7 +462,7 @@ internal sealed partial class OfficeModel : IDisposable
             format = format with { Left = Math.Max(format.Left ?? 0, depth * 17), Indent = -9 };
         var inlines = new List<OfficeInline>();
         OdfInlines(part, element, format, inlines, 0);
-        return new OfficeParagraph(format, inlines, prefix);
+        return new OfficeParagraph(format, inlines, prefix, format.BreakBefore == true);
     }
 
     private void OdfInlines(string part, XElement element, OfficeTextStyle format, List<OfficeInline> fragments, int depth)
@@ -511,7 +540,8 @@ internal sealed partial class OfficeModel : IDisposable
             Before: NullableLength(paragraph.Attr("margin-top")), After: NullableLength(paragraph.Attr("margin-bottom")),
             Left: NullableLength(paragraph.Attr("margin-left")), Right: NullableLength(paragraph.Attr("margin-right")),
             Indent: NullableLength(paragraph.Attr("text-indent")), Line: NullableLength(paragraph.Attr("line-height")),
-            Background: OfficeXml.Color(cell.Attr("background-color") ?? paragraph.Attr("background-color")));
+            Background: OfficeXml.Color(cell.Attr("background-color") ?? paragraph.Attr("background-color")),
+            BreakBefore: paragraph.Attr("break-before") is { } split ? split == "page" : null);
     }
 
     private static TextAlignment? Align(string? mode) => mode switch

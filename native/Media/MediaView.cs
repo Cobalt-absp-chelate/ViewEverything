@@ -14,13 +14,13 @@ using Microsoft.Win32;
 
 namespace ViewEverything.Native;
 
-internal sealed class MediaView : DocumentView
+internal sealed class MediaView : ToolbarDocument
 {
     private readonly record struct Edits(string Start, string End, int Rotation);
 
     private readonly MediaElement player = new()
     {
-        LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform, Volume = 0.78
+        ScrubbingEnabled = true, LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform, Volume = 0.78
     };
     private readonly Grid screen = new() { ClipToBounds = true };
     private readonly Grid stage = new() { ClipToBounds = true };
@@ -81,6 +81,7 @@ internal sealed class MediaView : DocumentView
         play = Tool("播放", TogglePlayback, "空格");
         back = Tool("−5 秒", () => MoveTo(position - 5));
         forward = Tool("+5 秒", () => MoveTo(position + 5));
+        Tools.Children.Add(Commands.Split());
         mute = Tool("静音", ToggleMute);
         volume.ValueChanged += (_, _) =>
         {
@@ -112,11 +113,14 @@ internal sealed class MediaView : DocumentView
 
         if (!Preview)
         {
+            Tools.Children.Add(Commands.Split());
             clip = Tool("裁剪区间", ToggleRange);
             SetIcon(clip, "\uE8A7", "裁剪区间");
             rotate = Tool("顺时针旋转", () => Rotate());
             SetIcon(rotate, "\uE7AD", "顺时针旋转");
             subtitlesMenu = Tool("字幕", OpenSubtitlesMenu);
+            SetIcon(subtitlesMenu, "\uE90A", "字幕");
+            Tools.Children.Add(Commands.Split());
             export = Tool("导出副本", () => _ = SaveAsAsync());
             SetIcon(export, "\uE74E", "导出副本");
             frame = Tool("保存当前帧", () => _ = SaveFrame());
@@ -300,7 +304,11 @@ internal sealed class MediaView : DocumentView
     {
         if (disposed) return;
         ready = true;
-        if (player.NaturalVideoWidth > 0 && player.NaturalVideoHeight > 0) video = true;
+        if (player.NaturalVideoWidth > 0 && player.NaturalVideoHeight > 0)
+        {
+            video = true;
+            ReportSize(new Size(player.NaturalVideoWidth,player.NaturalVideoHeight));
+        }
         if (player.NaturalDuration.HasTimeSpan) SetDuration(player.NaturalDuration.TimeSpan.TotalSeconds);
         MoveTo(position, resetRange: false);
         player.Pause();
@@ -316,6 +324,7 @@ internal sealed class MediaView : DocumentView
         timeline.Maximum = Math.Max(duration, 0.001);
         syncing = false;
         durationLabel.Text = duration > 0 ? ClockTime(duration) : "—";
+        if (trimRequested && duration > 0) BeginTrimming();
     }
 
     private void UpdateStage()
@@ -329,7 +338,7 @@ internal sealed class MediaView : DocumentView
     {
         bool editable = !Preview && job is null;
         bool canExport = editable && MediaTools.Available;
-        play.Content = playing ? "暂停" : "播放";
+        SetIcon(play, playing ? "\uE769" : "\uE768", playing ? "暂停" : "播放");
         play.IsEnabled = ready;
         back.IsEnabled = forward.IsEnabled = timeline.IsEnabled = ready && duration > 0;
         fullscreen.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
@@ -345,7 +354,8 @@ internal sealed class MediaView : DocumentView
         frame.IsEnabled = canExport && video && duration > 0;
         export!.IsEnabled = canExport && duration > 0;
         string? tip = MediaTools.Available ? null : "导出需要本机 FFmpeg";
-        export.ToolTip = frame.ToolTip = tip;
+        export.ToolTip = tip ?? "导出选段";
+        frame.ToolTip = tip ?? "保存当前帧";
         ToolTipService.SetShowOnDisabled(export, true);
         ToolTipService.SetShowOnDisabled(frame, true);
         cancel!.Visibility = job is null ? Visibility.Collapsed : Visibility.Visible;
@@ -428,13 +438,25 @@ internal sealed class MediaView : DocumentView
         UpdateMute();
     }
 
-    private void UpdateMute() => mute.Content = player.IsMuted || player.Volume <= 0 ? "取消静音" : "静音";
+    private void UpdateMute() => SetIcon(mute, player.IsMuted || player.Volume <= 0 ? "\uE74F" : "\uE767", player.IsMuted || player.Volume <= 0 ? "取消静音" : "静音");
 
-    private void ToggleRange() => BeginTrimming();
+    private bool trimRequested;
+    internal bool IsTrimming => range.IsVisible && trimTrack.IsVisible;
+    private void ToggleRange()
+    {
+        if (range.Visibility == Visibility.Visible)
+        {
+            range.Visibility = trimTrack.Visibility = Visibility.Collapsed;
+            return;
+        }
+        BeginTrimming();
+    }
 
     internal void BeginTrimming()
     {
-        if (Preview || duration <= 0) return;
+        if (Preview) return;
+        trimRequested = duration <= 0;
+        if (trimRequested) return;
         if (string.IsNullOrWhiteSpace(start.Text)) start.Text = MarkTime(position);
         if (string.IsNullOrWhiteSpace(end.Text)) end.Text = MarkTime(duration);
         range.Visibility = Visibility.Visible;
@@ -519,7 +541,10 @@ internal sealed class MediaView : DocumentView
         UpdateEdits();
     }
 
-    private Edits CurrentEdits() => new(start.Text.Trim(), end.Text.Trim(), (int)rotation.Angle);
+    private Edits CurrentEdits() => new(
+        ParseTrim(start.Text, -1) == 0 ? "" : start.Text.Trim(),
+        Math.Abs(ParseTrim(end.Text, -1) - duration) < .001 ? "" : end.Text.Trim(),
+        (int)rotation.Angle);
     private void UpdateEdits() { if (!Preview) Changed(CurrentEdits() != saved); }
 
     public override async Task<bool> SaveAsAsync()
@@ -654,7 +679,7 @@ internal sealed class MediaView : DocumentView
     private void OnStageKey(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Space) { TogglePlayback(); e.Handled = true; }
-        else if (e.Key == Key.Escape && Window.GetWindow(this) is Workspace workspace) { workspace.ToggleMediaFullscreen(); e.Handled = true; }
+
         else if (!Preview && e.Key is Key.Left or Key.Right)
         {
             MoveTo(position + (e.Key == Key.Left ? -5 : 5));

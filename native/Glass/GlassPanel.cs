@@ -34,13 +34,15 @@ public sealed class GlassPanel : Decorator
     private readonly BackdropLayer backdrop = new();
     private readonly Grid lensVisual = new() { IsHitTestVisible = false };
     private readonly Border lensClip = new();
+    private readonly Border refractor = new();
+    private readonly BlurEffect frosting = new() { Radius=7, KernelType=KernelType.Gaussian, RenderingBias=RenderingBias.Performance };
     private readonly Rectangle shadow = new()
     {
         Margin = new Thickness(SamplePadding, SamplePadding + 4, SamplePadding, SamplePadding - 4),
-        Fill = new SolidColorBrush(Color.FromArgb(62, 24, 44, 79)),
+        Fill = new SolidColorBrush(Color.FromArgb(32, 22, 26, 34)),
         Effect = new BlurEffect
         {
-            Radius = 17,
+            Radius = 11,
             RenderingBias = RenderingBias.Performance
         }
     };
@@ -50,7 +52,9 @@ public sealed class GlassPanel : Decorator
 
     public GlassPanel()
     {
-        lensClip.Child = backdrop;
+        backdrop.Effect=frosting;
+        refractor.Child=backdrop;
+        lensClip.Child=refractor;
         lensVisual.Children.Add(shadow);
         lensVisual.Children.Add(lensClip);
         AddVisualChild(lensVisual);
@@ -116,7 +120,7 @@ public sealed class GlassPanel : Decorator
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (lens is null || !SystemParameters.ClientAreaAnimation || ActualWidth < 1 || ActualHeight < 1) return;
+        if (lens is null || !Theme.Motion || ActualWidth < 1 || ActualHeight < 1) return;
 
         Point cursor = e.GetPosition(this);
         double x = Math.Clamp(2 * cursor.X / ActualWidth - 1, -1, 1);
@@ -128,7 +132,7 @@ public sealed class GlassPanel : Decorator
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (lens is null || !SystemParameters.ClientAreaAnimation) return;
+        if (lens is null || !Theme.Motion) return;
 
         var animation = new Point3DAnimation(lens.Pointer, new Point3D(), TimeSpan.FromMilliseconds(220))
         {
@@ -188,7 +192,8 @@ public sealed class GlassPanel : Decorator
         if (lens?.UsesHardware != hardware)
         {
             lens = GlassEffect.TryCreate(hardware);
-            backdrop.Effect = lens;
+            refractor.Effect = lens;
+            backdrop.Effect = lens == null ? null : frosting;
         }
 
         UpdateMaterial();
@@ -200,6 +205,8 @@ public sealed class GlassPanel : Decorator
         double shortest = Math.Min(size.Width, size.Height);
         double radius = Math.Min(Radius, shortest * 0.5);
         backdrop.UpdateAppearance(radius, SamplePadding, Clarity);
+        double blur = Math.Round(4.5 + 10.5 * (1 - Clarity), 1);
+        if (frosting.Radius != blur) frosting.Radius = blur;
         var lensBounds = new Rect(new Point(SamplePadding, SamplePadding), size);
         double opticalRadius = lens?.UsesHardware == true && radius < shortest * 0.46 ? radius * 0.66 : radius;
         if (lensClip.Clip is not RectangleGeometry current || current.Rect != lensBounds || current.RadiusX != opticalRadius)

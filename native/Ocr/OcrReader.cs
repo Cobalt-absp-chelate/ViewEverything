@@ -263,7 +263,11 @@ public static class OcrReader
             return true;
 
         double gap = next.Bounds.Left - previous.Bounds.Right;
-        bool closeDigits = gap >= 0 && gap < 0.22 * Math.Min(previous.Bounds.Height, next.Bounds.Height);
+        double height = Math.Min(previous.Bounds.Height, next.Bounds.Height);
+        // OCR occasionally overlaps adjacent digit boxes. Preserve larger word gaps.
+        // A solitary “1” has more side bearing than other digits.
+        bool narrow = previous.Text == "1" || next.Text == "1";
+        bool closeDigits = gap >= -.24 * height && gap < (narrow ? .37 : .26) * height;
         return closeDigits && (char.IsAsciiDigit(before) && (char.IsAsciiDigit(after) || IsHan(after))
             || IsHan(before) && char.IsAsciiDigit(after));
     }

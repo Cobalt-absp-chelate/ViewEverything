@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -20,34 +19,27 @@ using Path = System.IO.Path;
 
 namespace ViewEverything.Native;
 
-public sealed class OfficeView : UserControl, IDocumentView
+public sealed partial class OfficeView : UserControl, IDocumentView, IReadingSurface
 {
     private readonly string path;
     private readonly bool preview;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Grid stage = new();
+    private readonly DockPanel root = new();
     private readonly DockPanel surface = new();
     private readonly TextBlock caption = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
     private readonly TextBlock notice = new() { Margin = new Thickness(10, 4, 10, 4), TextWrapping = TextWrapping.Wrap };
-    private readonly WrapPanel tools = new() { Margin = new Thickness(6, 4, 6, 4) };
-    private readonly Button previous;
-    private readonly Button next;
+    private readonly WrapPanel tools = new() { Margin = new Thickness(2), VerticalAlignment = VerticalAlignment.Center };
     private readonly Button edit;
-    private readonly ComboBox slideIndex = new() { MinWidth = 145, Margin = new Thickness(2), VerticalAlignment = VerticalAlignment.Center };
-    private readonly OfficePageViewer pages = new() { Visibility = Visibility.Collapsed, MinZoom = 15, MaxZoom = 300 };
-    private readonly ScrollViewer scrolling = new()
-    {
-        Visibility = Visibility.Collapsed, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12)
-    };
-    private readonly Border slideFrame = new()
-    {
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true
-    };
+    private readonly Button undoButton;
+    private readonly Button redoButton;
+    private readonly Button saveButton;
+    private readonly Button printButton;
     private readonly Border editor = new() { Visibility = Visibility.Collapsed, Width = 270, BorderThickness = new Thickness(1, 0, 0, 0) };
     private readonly TextBox replacement = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 115, MaxHeight = 250, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxLength = 16_000 };
     private readonly ComboBox textChoices = new() { Margin = new Thickness(0, 4, 0, 8), MinHeight = 28, MaxDropDownHeight = 380 };
+    private readonly Button applyEdit;
     private readonly Dictionary<OfficeText, string> saved = [];
+    private readonly Dictionary<OfficeText, Run> displayedRuns = [];
     private readonly HashSet<OfficeText> modified = [];
     private readonly List<(OfficeText Text, string Before, string After)> undo = [];
     private readonly List<(OfficeText Text, string Before, string After)> redo = [];
@@ -57,45 +49,38 @@ public sealed class OfficeView : UserControl, IDocumentView
     private bool disposed;
     private bool saving;
     private bool selecting;
-    private bool fitSlide = true;
-    private bool fitDocument = true;
-    private double zoom = 1;
     private int slide;
 
     public OfficeView(string path, bool preview)
     {
         this.path = path;
         this.preview = preview;
-        var root = new DockPanel();
         root.SetResourceReference(BackgroundProperty, "Canvas");
         tools.SetResourceReference(Panel.BackgroundProperty, "Panel");
         DockPanel.SetDock(tools, Dock.Top);
         root.Children.Add(tools);
-        previous = Action("上一页", () => Navigate(-1), "‹");
-        next = Action("下一页", () => Navigate(1), "›");
-        tools.Children.Add(previous);
-        tools.Children.Add(next);
-        slideIndex.Visibility = Visibility.Collapsed;
-        AutomationProperties.SetName(slideIndex, "幻灯片");
-        slideIndex.SelectionChanged += (_, _) =>
-        {
-            if (!selecting && slideIndex.SelectedIndex >= 0)
-                ShowSlide(slideIndex.SelectedIndex);
-        };
-        tools.Children.Add(slideIndex);
-        tools.Children.Add(Action("缩小", () => ChangeZoom(1 / 1.2), "−"));
-        tools.Children.Add(Action("放大", () => ChangeZoom(1.2), "+"));
-        tools.Children.Add(Action("适应窗口", Fit, "适应"));
-        edit = Action("编辑文字", ToggleEditor, "编辑文字");
+        tools.Children.Add(Ui.Icon("\uE71F", "缩小　Ctrl+−", () => ChangeZoom(1 / 1.2)));
+        tools.Children.Add(Ui.Icon("\uE8A3", "放大　Ctrl++", () => ChangeZoom(1.2)));
+        tools.Children.Add(Ui.Icon("\uE9A6", "适应宽度　Ctrl+0", Fit));
+        edit = Ui.Icon("\uE70F", "编辑文字", ToggleEditor);
+        undoButton = Ui.Icon("\uE7A7", "撤销　Ctrl+Z", Undo);
+        redoButton = Ui.Icon("\uE7A6", "重做　Ctrl+Y", Redo);
+        saveButton = Ui.Icon("\uE792", "导出副本　Ctrl+S", async () => await SaveAsAsync());
+        printButton = Ui.Icon("\uE749", "打印　Ctrl+P", Print);
+        applyEdit = Action("应用文字修改", ApplyEdit, "应用");
         if (!preview)
         {
+            tools.Children.Add(ToolDivider());
             tools.Children.Add(edit);
-            tools.Children.Add(Action("撤销修改", Undo, "撤销"));
-            tools.Children.Add(Action("重做修改", Redo, "重做"));
-            tools.Children.Add(Action("导出副本", async () => await SaveAsAsync(), "导出"));
-            tools.Children.Add(Action("打印", Print));
+            tools.Children.Add(undoButton);
+            tools.Children.Add(redoButton);
+            tools.Children.Add(ToolDivider());
+            tools.Children.Add(saveButton);
+            tools.Children.Add(printButton);
         }
+        tools.Children.Add(ToolDivider());
         caption.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        caption.Margin = new Thickness(4, 0, 6, 0);
         tools.Children.Add(caption);
         notice.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         DockPanel.SetDock(notice, Dock.Bottom);
@@ -107,24 +92,11 @@ public sealed class OfficeView : UserControl, IDocumentView
         editor.Child = MakeEditor();
         if (!preview)
             surface.Children.Add(editor);
-        surface.Children.Add(stage);
-        stage.Children.Add(pages);
-        scrolling.Content = slideFrame;
-        stage.Children.Add(scrolling);
-        scrolling.SizeChanged += (_, _) =>
-        {
-            if (fitSlide)
-                FitSlide();
-        };
-        pages.PageViewsChanged += (_, _) => UpdateCaption();
-        pages.SizeChanged += (_, _) => { if (fitDocument) FitDocument(); };
-        foreach (var property in new[] { DocumentViewerBase.MasterPageNumberProperty, DocumentViewerBase.PageCountProperty })
-        {
-            var value = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(property, typeof(FlowDocumentPageViewer));
-            value.AddValueChanged(pages, PageStatusChanged);
-        }
+        surface.Children.Add(scrolling);
+        SetupScrolling();
         Content = root;
         Notice("正在读取文档…");
+        UpdateCaption();
         Loaded += (_, _) =>
         {
             if (!started && !disposed)
@@ -134,10 +106,32 @@ public sealed class OfficeView : UserControl, IDocumentView
             }
         };
         PreviewKeyDown += OnShortcut;
+        tools.PreviewKeyDown += (_, args) =>
+        {
+            if (tools.Parent != root)
+                OnShortcut(tools, args);
+        };
     }
 
     public bool IsDirty => modified.Count > 0;
     public event EventHandler? DirtyChanged;
+    public event Action<Size>? PageSizeAvailable;
+    public Size? NaturalPageSize { get; private set; }
+    public FrameworkElement CommandBar => tools;
+
+    public void SetCommandBarHosted(bool hosted)
+    {
+        if (hosted)
+        {
+            root.Children.Remove(tools);
+            tools.Background = Brushes.Transparent;
+        }
+        else if (tools.Parent is null && !disposed)
+        {
+            tools.SetResourceReference(Panel.BackgroundProperty, "Panel");
+            root.Children.Insert(0, tools);
+        }
+    }
 
     private async Task Load()
     {
@@ -151,24 +145,19 @@ public sealed class OfficeView : UserControl, IDocumentView
                 return;
             }
             model = loaded;
-            if (loaded.IsSlides)
+            if (loaded.IsSlides && loaded.Slides.Count == 0)
             {
-                scrolling.Visibility = Visibility.Visible;
-                slideIndex.Visibility = Visibility.Visible;
-                slideIndex.ItemsSource = loaded.Slides.Select(s => s.Label).ToArray();
-                if (loaded.Slides.Count > 0)
-                    ShowSlide(0);
-                else
-                    Notice("演示文稿没有幻灯片。");
+                Notice("演示文稿没有幻灯片。");
             }
             else
             {
-                pages.Visibility = Visibility.Visible;
-                ShowDocument();
+                UpdateNaturalSize(loaded.IsSlides ? loaded.Slides[0].Size : loaded.Page);
+                if (!loaded.IsSlides)
+                    ShowDocument();
                 Fit();
-            }
-            if (!loaded.IsSlides || loaded.Slides.Count > 0)
+                FocusReader();
                 Notice(loaded.Partial ? "文档超过预览范围，已载入部分内容。" : "");
+            }
         }
         catch (OperationCanceledException) when (disposed)
         {
@@ -198,7 +187,8 @@ public sealed class OfficeView : UserControl, IDocumentView
         panel.Children.Add(textChoices);
         AutomationProperties.SetName(replacement, "替换文字");
         panel.Children.Add(replacement);
-        panel.Children.Add(Action("应用文字修改", ApplyEdit, "应用"));
+        replacement.TextChanged += (_, _) => UpdateEditorState();
+        panel.Children.Add(applyEdit);
         return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
@@ -208,7 +198,16 @@ public sealed class OfficeView : UserControl, IDocumentView
             return;
         editor.Visibility = editor.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         if (editor.Visibility == Visibility.Visible)
+        {
+            edit.SetResourceReference(Control.BackgroundProperty, "Hover");
+            edit.SetResourceReference(Control.ForegroundProperty, "Accent");
             RefreshEditor(selectFirst: true);
+        }
+        else
+        {
+            edit.ClearValue(Control.BackgroundProperty);
+            edit.ClearValue(Control.ForegroundProperty);
+        }
     }
 
     private void RefreshEditor(bool selectFirst)
@@ -219,14 +218,23 @@ public sealed class OfficeView : UserControl, IDocumentView
             ? model.Slides[slide].Shapes.SelectMany(shape => AllText(shape.Blocks))
             : model.Texts;
         var list = choices.Distinct().Take(800).Select(item => new TextChoice(item)).ToArray();
-        if (selection is null || (model.IsSlides && !list.Any(item => ReferenceEquals(item.Text, selection))))
+        if (selection is null)
             selection = selectFirst ? list.FirstOrDefault()?.Text : null;
+        if (selection is not null && !list.Any(item => ReferenceEquals(item.Text, selection)))
+            list = [new TextChoice(selection), .. list];
         selecting = true;
         textChoices.ItemsSource = list;
         textChoices.SelectedItem = list.FirstOrDefault(item => ReferenceEquals(item.Text, selection));
         selecting = false;
-        replacement.IsEnabled = selection is not null && !saving;
         replacement.Text = selection?.Value ?? "";
+        UpdateEditorState();
+    }
+
+    private void UpdateEditorState()
+    {
+        replacement.IsEnabled = selection is not null && !saving;
+        applyEdit.IsEnabled = selection is { } item && !saving && replacement.Text != item.Value;
+        UpdateCaption();
     }
 
     private static IEnumerable<OfficeText> AllText(IEnumerable<OfficeBlock> blocks)
@@ -255,6 +263,8 @@ public sealed class OfficeView : UserControl, IDocumentView
             return;
         selection = text;
         editor.Visibility = Visibility.Visible;
+        edit.SetResourceReference(Control.BackgroundProperty, "Hover");
+        edit.SetResourceReference(Control.ForegroundProperty, "Accent");
         RefreshEditor(selectFirst: false);
         if (focusBox)
         {
@@ -306,9 +316,16 @@ public sealed class OfficeView : UserControl, IDocumentView
             modified.Add(item);
         selection = item;
         if (model?.IsSlides == true)
-            ShowSlide(slide);
-        else
-            ShowDocument();
+        {
+            int changedSlide = model.Slides.Select((page, index) => (page, index))
+                .Where(entry => entry.page.Shapes.Any(shape => AllText(shape.Blocks).Contains(item)))
+                .Select(entry => entry.index).DefaultIfEmpty(-1).First();
+            if (changedSlide >= 0)
+                continuous.RemovePage(changedSlide);
+            QueueRefresh();
+        }
+        else if (displayedRuns.TryGetValue(item, out var run))
+            run.Text = value;
         RefreshEditor(selectFirst: false);
         if (dirty != IsDirty)
             DirtyChanged?.Invoke(this, EventArgs.Empty);
@@ -318,7 +335,14 @@ public sealed class OfficeView : UserControl, IDocumentView
     {
         if (model is not { } office)
             return;
-        int page = pages.MasterPageNumber;
+        var position = CapturePosition(0);
+        displayedRuns.Clear();
+        AssignDocument(CreateDocument(office, displayedRuns));
+        Reflow(position);
+    }
+
+    private FlowDocument CreateDocument(OfficeModel office, Dictionary<OfficeText, Run>? runs = null)
+    {
         var document = new FlowDocument
         {
             PageWidth = office.Page.Width,
@@ -334,15 +358,13 @@ public sealed class OfficeView : UserControl, IDocumentView
         };
         var maxWidth = office.Page.Width - office.Margins.Left - office.Margins.Right;
         foreach (var body in office.Blocks)
-            document.Blocks.Add(DocumentBlock(body, maxWidth));
+            document.Blocks.Add(DocumentBlock(body, maxWidth, runs));
         if (document.Blocks.Count == 0)
             document.Blocks.Add(new Paragraph());
-        pages.Document = document;
-        if (page > 1)
-            pages.Dispatcher.BeginInvoke(() => pages.GoToPage(Math.Min(page, Math.Max(1, pages.PageCount))));
+        return document;
     }
 
-    private Block DocumentBlock(OfficeBlock block, double available)
+    private Block DocumentBlock(OfficeBlock block, double available, Dictionary<OfficeText, Run>? runs)
     {
         if (block is OfficeParagraph paragraph)
         {
@@ -362,7 +384,7 @@ public sealed class OfficeView : UserControl, IDocumentView
             }
             if (format.Background is Color background)
                 result.Background = Brush(background);
-            FillInlines(result.Inlines, paragraph, available);
+            FillInlines(result.Inlines, paragraph, available, runs);
             return result;
         }
 
@@ -391,7 +413,7 @@ public sealed class OfficeView : UserControl, IDocumentView
                     };
                     double cellWidth = Math.Max(20, widths.Skip(column).Take(cell.Span).Sum() - 10);
                     foreach (var item in cell.Blocks)
-                        box.Blocks.Add(DocumentBlock(item, cellWidth));
+                        box.Blocks.Add(DocumentBlock(item, cellWidth, runs));
                     if (box.Blocks.Count == 0)
                         box.Blocks.Add(new Paragraph());
                     line.Cells.Add(box);
@@ -405,7 +427,8 @@ public sealed class OfficeView : UserControl, IDocumentView
         return new Paragraph();
     }
 
-    private void FillInlines(InlineCollection collection, OfficeParagraph paragraph, double available)
+    private void FillInlines(InlineCollection collection, OfficeParagraph paragraph, double available,
+        Dictionary<OfficeText, Run>? runs = null)
     {
         if (paragraph.Prefix.Length > 0)
             collection.Add(new Run(paragraph.Prefix));
@@ -430,7 +453,7 @@ public sealed class OfficeView : UserControl, IDocumentView
                 continue;
             }
             var format = fragment.Style;
-            if (fragment.Value.Length == 0)
+            if (fragment.Value.Length == 0 && fragment.Editable is null)
                 continue;
             var run = new Run(fragment.Value)
             {
@@ -444,6 +467,7 @@ public sealed class OfficeView : UserControl, IDocumentView
                 run.TextDecorations = TextDecorations.Underline;
             if (fragment.Editable is { } source && !preview)
             {
+                runs?.TryAdd(source, run);
                 run.MouseLeftButtonDown += (_, e) =>
                 {
                     if (e.ClickCount == 2 || editor.Visibility == Visibility.Visible && Keyboard.Modifiers == ModifierKeys.Control)
@@ -455,23 +479,6 @@ public sealed class OfficeView : UserControl, IDocumentView
             }
             collection.Add(run);
         }
-    }
-
-    private void ShowSlide(int index)
-    {
-        if (model is not { IsSlides: true } office || index < 0 || index >= office.Slides.Count)
-            return;
-        slide = index;
-        slideFrame.Child = SlideCanvas(office.Slides[slide]);
-        selecting = true;
-        slideIndex.SelectedIndex = slide;
-        selecting = false;
-        if (fitSlide)
-            FitSlide();
-        else
-            SetSlideScale();
-        RefreshEditor(selectFirst: true);
-        UpdateCaption();
     }
 
     private Canvas SlideCanvas(OfficeSlide page)
@@ -599,137 +606,6 @@ public sealed class OfficeView : UserControl, IDocumentView
         return measured.Select(width => Math.Max(2, width * scale)).ToArray();
     }
 
-    private void Navigate(int delta)
-    {
-        if (model?.IsSlides == true)
-            ShowSlide(slide + delta);
-        else
-        {
-            if (delta < 0)
-                pages.PreviousPage();
-            else
-                pages.NextPage();
-            pages.ScrollToTop();
-        }
-    }
-
-    private void ChangeZoom(double factor)
-    {
-        if (model?.IsSlides == true)
-        {
-            fitSlide = false;
-            zoom = Math.Clamp(zoom * factor, .10, 4);
-            SetSlideScale();
-        }
-        else
-        {
-            fitDocument = false;
-            pages.Zoom = Math.Clamp(pages.Zoom * factor, pages.MinZoom, pages.MaxZoom);
-        }
-        UpdateCaption();
-    }
-
-    private void Fit()
-    {
-        if (model?.IsSlides == true)
-        {
-            fitSlide = true;
-            FitSlide();
-        }
-        else
-        {
-            fitDocument = true;
-            FitDocument();
-        }
-        UpdateCaption();
-    }
-
-    private void FitDocument()
-    {
-        if (model is not { IsSlides: false } source || pages.ActualWidth <= 0)
-            return;
-        pages.Zoom = Math.Clamp(100 * Math.Max(24, pages.ActualWidth - 44) / source.Page.Width, pages.MinZoom, 140);
-    }
-
-    private static ControlTemplate PageViewerTemplate()
-    {
-        var host = new FrameworkElementFactory(typeof(ScrollViewer), "Viewport");
-        host.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
-        host.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
-        host.SetValue(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch);
-        host.SetValue(Control.VerticalContentAlignmentProperty, VerticalAlignment.Top);
-        var adorner = new FrameworkElementFactory(typeof(AdornerDecorator));
-        var page = new FrameworkElementFactory(typeof(DocumentPageView));
-        page.SetValue(DocumentViewerBase.IsMasterPageProperty, true);
-        page.SetValue(DocumentPageView.PageNumberProperty, 0);
-        page.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        page.SetValue(VerticalAlignmentProperty, VerticalAlignment.Top);
-        page.SetValue(MarginProperty, new Thickness(14));
-        adorner.AppendChild(page);
-        host.AppendChild(adorner);
-        return new ControlTemplate(typeof(FlowDocumentPageViewer)) { VisualTree = host };
-    }
-
-    private sealed class OfficePageViewer : FlowDocumentPageViewer
-    {
-        internal OfficePageViewer()
-        {
-            Template = PageViewerTemplate();
-            Loaded += (_, _) => Refresh();
-        }
-
-        internal void ScrollToTop() => (GetTemplateChild("Viewport") as ScrollViewer)?.ScrollToTop();
-
-        public override void OnApplyTemplate()
-        {
-            base.OnApplyTemplate();
-            Refresh();
-        }
-
-        private void Refresh()
-        {
-            // ScrollViewer creates its content presenter on the next layout pass.
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
-            {
-                if (IsLoaded && PageViews.Count == 0)
-                    InvalidatePageViews();
-            });
-        }
-    }
-
-    private void PageStatusChanged(object? sender, EventArgs e) => UpdateCaption();
-
-    private void FitSlide()
-    {
-        if (model is not { IsSlides: true } office || office.Slides.Count <= slide || scrolling.ActualWidth <= 0)
-            return;
-        var size = office.Slides[slide].Size;
-        zoom = Math.Max(.08, Math.Min((scrolling.ActualWidth - 32) / size.Width, (scrolling.ActualHeight - 32) / size.Height));
-        SetSlideScale();
-        UpdateCaption();
-    }
-
-    private void SetSlideScale() => slideFrame.LayoutTransform = new ScaleTransform(zoom, zoom);
-
-    private void UpdateCaption()
-    {
-        if (disposed)
-            return;
-        if (model?.IsSlides == true)
-        {
-            previous.IsEnabled = slide > 0;
-            next.IsEnabled = slide + 1 < model.Slides.Count;
-            caption.Text = model.Slides.Count == 0 ? "" : $"{slide + 1} / {model.Slides.Count}  ·  {zoom:P0}";
-        }
-        else
-        {
-            previous.IsEnabled = model is not null && pages.CanGoToPreviousPage;
-            next.IsEnabled = model is not null && pages.CanGoToNextPage;
-            caption.Text = model is null ? "" : $"{Math.Max(1, pages.MasterPageNumber):N0} / {Math.Max(1, pages.PageCount):N0}  ·  {pages.Zoom / 100:P0}";
-        }
-        edit.IsEnabled = model?.Texts.Count > 0;
-    }
-
     public async Task<bool> SaveAsAsync()
     {
         if (preview || saving || disposed || model is not { } source)
@@ -750,7 +626,7 @@ public sealed class OfficeView : UserControl, IDocumentView
             return false;
         }
         saving = true;
-        replacement.IsEnabled = false;
+        UpdateEditorState();
         try
         {
             var changedParts = source.Texts.Where(item => item.Value != item.Original).Select(item => item.Part).Distinct();
@@ -786,7 +662,7 @@ public sealed class OfficeView : UserControl, IDocumentView
             if (disposed)
                 source.Dispose();
             else
-                replacement.IsEnabled = selection is not null;
+                UpdateEditorState();
         }
     }
 
@@ -810,8 +686,8 @@ public sealed class OfficeView : UserControl, IDocumentView
                 canvas.Arrange(new Rect(max));
                 dialog.PrintVisual(canvas, Path.GetFileName(path));
             }
-            else if (pages.Document is IDocumentPaginatorSource document)
-                dialog.PrintDocument(document.DocumentPaginator, Path.GetFileName(path));
+            else if (!model.IsSlides)
+                dialog.PrintDocument(((IDocumentPaginatorSource)CreateDocument(model)).DocumentPaginator, Path.GetFileName(path));
         }
         catch (Exception error)
         {
@@ -822,7 +698,8 @@ public sealed class OfficeView : UserControl, IDocumentView
 
     private void OnShortcut(object sender, KeyEventArgs e)
     {
-        if (model is null || e.OriginalSource is TextBox)
+        if (model is null || e.OriginalSource is TextBoxBase or ComboBox ||
+            Keyboard.FocusedElement is TextBoxBase or ComboBox)
             return;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
         {
@@ -831,6 +708,8 @@ public sealed class OfficeView : UserControl, IDocumentView
                 case Key.Add or Key.OemPlus: ChangeZoom(1.2); break;
                 case Key.Subtract or Key.OemMinus: ChangeZoom(1 / 1.2); break;
                 case Key.D0: Fit(); break;
+                case Key.Home: AnimateScroll(0); break;
+                case Key.End: AnimateScroll(scrolling.ScrollableHeight); break;
                 case Key.S when !preview: _ = SaveAsAsync(); break;
                 case Key.Z when !preview: Undo(); break;
                 case Key.Y when !preview: Redo(); break;
@@ -839,9 +718,18 @@ public sealed class OfficeView : UserControl, IDocumentView
             }
             e.Handled = true;
         }
-        else if (model.IsSlides && Keyboard.Modifiers == ModifierKeys.None && e.Key is Key.PageUp or Key.PageDown)
+        else if (Keyboard.Modifiers == ModifierKeys.None)
         {
-            Navigate(e.Key == Key.PageUp ? -1 : 1);
+            switch (e.Key)
+            {
+                case Key.Up: ScrollBy(-40); break;
+                case Key.Down: ScrollBy(40); break;
+                case Key.PageUp: ScrollBy(-scrolling.ViewportHeight * .90); break;
+                case Key.PageDown: ScrollBy(scrolling.ViewportHeight * .90); break;
+                case Key.Home: AnimateScroll(0); break;
+                case Key.End: AnimateScroll(scrolling.ScrollableHeight); break;
+                default: return;
+            }
             e.Handled = true;
         }
     }
@@ -858,6 +746,13 @@ public sealed class OfficeView : UserControl, IDocumentView
         AutomationProperties.SetName(button, name);
         button.Click += (_, _) => click();
         return button;
+    }
+
+    private static Border ToolDivider()
+    {
+        var divider = new Border { Width = 1, Height = 17, Margin = new Thickness(5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+        divider.SetResourceReference(Border.BackgroundProperty, "Line");
+        return divider;
     }
 
     private static SolidColorBrush Brush(Color color)
@@ -891,15 +786,13 @@ public sealed class OfficeView : UserControl, IDocumentView
         disposed = true;
         lifetime.Cancel();
         lifetime.Dispose();
+        ReleaseFocusWindow();
+        StopWheel();
+        AssignDocument(null);
+        displayedRuns.Clear();
         if (!saving)
             model?.Dispose();
         model = null;
-        pages.Document = null;
-        foreach (var property in new[] { DocumentViewerBase.MasterPageNumberProperty, DocumentViewerBase.PageCountProperty })
-        {
-            var value = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(property, typeof(FlowDocumentPageViewer));
-            value.RemoveValueChanged(pages, PageStatusChanged);
-        }
         Content = null;
     }
 

@@ -68,7 +68,10 @@ float4 Glass(float2 uv : TEXCOORD0) : COLOR0
     float3 sharp = float3(Backdrop(redUv).r, center.g, Backdrop(blueUv).b);
 
     // Fixed tap count and a sharp rim over softer scattering in the body.
-    float2 spread = lerp(8.5, 1.0, clarity) * inverseFrame;
+    // Upstream FS_GLASS uses a sharper meniscus and a frostier interior.
+    // WPF gives us a locally blurred sampler rather than a mip pyramid.
+    float opticalRadius = lerp(1.1, lerp(11.0, 4.0, clarity), smoothstep(0.0, 0.85, t));
+    float2 spread = opticalRadius * inverseFrame;
     float3 inner = (
         Backdrop(centerUv + float2(-0.22, -0.43) * spread) +
         Backdrop(centerUv + float2( 0.43, -0.22) * spread) +
@@ -85,12 +88,15 @@ float4 Glass(float2 uv : TEXCOORD0) : COLOR0
     color = lerp(dot(color, Luminance).xxx, color, 1.13);
 
     // A brighter veil over darker surroundings keeps app labels legible.
-    float veil = lerp(0.67, 0.085, clarity) + (1.0 - lightness) * 0.11;
-    color = lerp(color, float3(0.93, 0.965, 0.995), veil);
+    float veil = lerp(0.70, 0.16, clarity) + (1.0 - lightness) * 0.30;
+    color = lerp(color, float3(0.985, 0.988, 0.994), veil);
 
     // Schlick Fresnel, opposing specular lobes, and a crisp inner reflection.
     float fresnel = 0.04 + 0.96 * pow(1.0 - normal.z, 5.0);
-    float3 environment = Backdrop(uv + gradient * (0.66 * bevel) * inverseFrame);
+    float2 probe = max(1.35 * bevel, 12.0) * inverseFrame;
+    float3 surrounding = (Backdrop(uv + float2(probe.x, 0)) + Backdrop(uv - float2(probe.x, 0))
+        + Backdrop(uv + float2(0, probe.y)) + Backdrop(uv - float2(0, probe.y))) * 0.25;
+    float3 environment = lerp(Backdrop(uv + gradient * (0.66 * bevel) * inverseFrame), surrounding, 0.46);
     color = lerp(color, environment, fresnel * (0.12 + lightness * 0.16));
     float2 light = normalize(float2(0.58, 0.82) - pointerLight.xy * (0.32 * pointerLight.z));
     float key = pow(max(dot(normal, normalize(float3(light, 0.62))), 0.0), 18.0);
@@ -99,7 +105,7 @@ float4 Glass(float2 uv : TEXCOORD0) : COLOR0
     float3 specularColor = lerp(float3(1, 1, 1), environment / max(dot(environment, Luminance), 0.32), 0.13);
     color += (key + fill) * band * specularColor * lerp(0.33, 0.69, clarity);
     float contour = 1.0 - smoothstep(0.0, 1.05, abs(distance + 0.62));
-    color *= 1.0 - contour * (0.09 + 0.19 * clarity);
+    color *= 1.0 - contour * (0.055 + 0.10 * clarity);
     float reflectionLine = 1.0 - smoothstep(0.0, 1.52, abs(distance + 1.7));
     float lit = 0.20 + 0.63 * max(dot(gradient, -light), 0.0) + 0.16 * max(dot(gradient, light), 0.0);
     color = lerp(color, float3(0.97, 0.99, 1.0), reflectionLine * lit * (0.44 + 0.22 * clarity));

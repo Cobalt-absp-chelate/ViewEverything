@@ -21,7 +21,7 @@ using Point=System.Windows.Point;
 
 namespace ViewEverything.Native;
 
-internal sealed class ModelView:DocumentView
+internal sealed class ModelView:ToolbarDocument
 {
     readonly Viewport3D viewport=new(){ClipToBounds=true};
     readonly PerspectiveCamera camera=new(){FieldOfView=38,UpDirection=new Vector3D(0,1,0),NearPlaneDistance=.01,FarPlaneDistance=100000};
@@ -43,10 +43,12 @@ internal sealed class ModelView:DocumentView
     {
         Tools.Children.Add(parts);
         parts.SelectionChanged+=(_,_)=>{selected=parts.SelectedIndex-1;Redraw();};
+        Tools.Children.Add(Commands.Split());
         Tool("正视",()=>Orbit(0,0));Tool("俯视",()=>Orbit(0,90));Tool("复位",()=>Orbit(24,-13));
         Tool("自动旋转",()=>{if(spin.IsEnabled)spin.Stop();else spin.Start();});
         spin.Tick+=(_,_)=>yaw.Angle+=.6;
         Unloaded+=(_,_)=>spin.Stop();
+        Tools.Children.Add(Commands.Split());
         Tool("放大",()=>Zoom(.8));Tool("缩小",()=>Zoom(1.25));
         if(!preview){
             var palette=new ComboBox{ItemsSource=new[]{"原始材质","陶瓷白","钴蓝","古铜","青碧","石墨"},SelectedIndex=0,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5,0,5,0)};
@@ -94,6 +96,7 @@ internal sealed class ModelView:DocumentView
         });
     }
 
+    public override void SetTopInset(double dips) => viewport.Margin=new Thickness(0,dips,0,0);
     void Redraw()
     {
         model.Children.Clear();

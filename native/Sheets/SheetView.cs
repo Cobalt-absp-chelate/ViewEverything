@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 namespace ViewEverything.Native;
 
-public sealed class SheetView : UserControl, IDocumentView
+public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
 {
     private sealed record CellChange(SheetData Sheet, CellAddress Position, SheetValue? Before, SheetValue? After);
     private sealed record EditStep(int Before, int After, IReadOnlyList<CellChange> Changes);
@@ -91,6 +91,17 @@ public sealed class SheetView : UserControl, IDocumentView
         UpdateControls();
     }
 
+    private readonly Border toolbarBorder=new();
+    public FrameworkElement CommandBar=>toolbarBorder;
+    public Size? NaturalPageSize=>null;
+    public event Action<Size>? PageSizeAvailable {add{} remove{}}
+    public void SetCommandBarHosted(bool hosted)
+    {
+        if(hosted)_layout.Children.Remove(toolbarBorder);
+        else if(toolbarBorder.Parent==null)_layout.Children.Insert(0,toolbarBorder);
+        toolbarBorder.BorderThickness=new Thickness(0,0,0,hosted?0:1);
+    }
+    public void SetTopInset(double dips)=>_layout.Margin=new Thickness(0,dips,0,0);
     private void BuildLayout()
     {
         _toolbar.Children.Add(_address);
@@ -104,18 +115,21 @@ public sealed class SheetView : UserControl, IDocumentView
         };
         _address.GotKeyboardFocus += (_, _) => _address.SelectAll();
         Toolbar("定位", GoAddress);
+        _toolbar.Children.Add(Commands.Split());
         _toolbar.Children.Add(_query);
         _enabledWhenOpen.Add(_query);
         _query.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { FindNext(); e.Handled = true; } };
         Toolbar("查找", FindNext, "在工作簿中查找（Ctrl+F）");
         if (!_preview)
         {
+            _toolbar.Children.Add(Commands.Split());
             _undoButton = Toolbar("撤销", () => Replay(true), "撤销（Ctrl+Z）");
             _redoButton = Toolbar("重做", () => Replay(false), "重做（Ctrl+Y）");
+            _toolbar.Children.Add(Commands.Split());
             Toolbar("导出 XLSX", () => _ = SaveAsAsync());
             Toolbar("当前表 CSV", () => _ = SaveCsvAsync(), "导出当前工作表为 CSV");
         }
-        var toolbarBorder = new Border { Child = _toolbar, BorderThickness = new Thickness(0, 0, 0, 1) };
+        toolbarBorder.Child=_toolbar;toolbarBorder.BorderThickness=new Thickness(0,0,0,1);
         toolbarBorder.SetResourceReference(Border.BorderBrushProperty, "Line");
         DockPanel.SetDock(toolbarBorder, Dock.Top);
         _layout.Children.Add(toolbarBorder);
@@ -181,7 +195,7 @@ public sealed class SheetView : UserControl, IDocumentView
 
     private Button Toolbar(string title, Action action, string? tip = null)
     {
-        var item = Ui.Action(title, action, tip);
+        var item = Commands.Create(title, action, tip);
         _toolbar.Children.Add(item);
         _enabledWhenOpen.Add(item);
         return item;

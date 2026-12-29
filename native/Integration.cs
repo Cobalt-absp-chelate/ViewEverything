@@ -27,7 +27,7 @@ static class Integration
         caps.SetValue("ApplicationName", "ViewEverything");
         caps.SetValue("ApplicationDescription", "文档、图像与媒体查看器");
         using var types = caps.CreateSubKey("FileAssociations");
-        foreach (var ext in "md markdown mdown epub fb2 mobi cbz htm xhtml txt rtf odt odp ods log json jsonl csv xml yaml yml html css js ts py cs sql ini toml pdf doc docx xls xlsx xlsb tsv pptx png jpg jpeg heic heif tga jfif psd jxl dds jp2 j2k ppm pnm pgm pbm gif bmp tif tiff ico webp avif svg mp4 webm mov mp3 wav ogg flac m4a obj stl ply off zip 7z rar tar gz xz bz2 tgz".Split(' '))
+        foreach (var ext in "md markdown mdown epub fb2 mobi cbz htm xhtml txt rtf odt odp ods log json jsonl csv xml yaml yml html css js ts py cs sql ini toml pdf doc docx xls xlsx xlsb tsv pptx png jpg jpeg heic heif tga jfif psd jxl dds jp2 j2k ppm pnm pgm pbm gif bmp tif tiff ico webp avif svg mp4 webm mov mp3 wav ogg flac m4a wma aac opus m4v wmv avi mkv mpg mpeg obj stl ply off dae glb gltf fbx 3ds 3mf blend usd usdz usda usdc zip 7z rar tar gz xz bz2 tgz".Split(' '))
         {
             types.SetValue("." + ext, "ViewEverything.File");
             using var open = Registry.CurrentUser.CreateSubKey($@"Software\Classes\.{ext}\OpenWithProgids");

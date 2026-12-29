@@ -21,7 +21,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
 {
     private readonly string path;
     private readonly bool preview;
-    private readonly ImageCanvas canvas = new();
+    private readonly Border imageSurface = new();
     private readonly DispatcherTimer playback = new(DispatcherPriority.Background);
     private readonly CancellationTokenSource lifetime = new();
     private readonly TextBlock status = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
@@ -56,14 +56,11 @@ public sealed partial class ImageView : UserControl, IDocumentView
         this.path = path;
         this.preview = preview;
         Focusable = false;
-        canvas.AllowEditing = !preview;
-        canvas.Changed += UpdateCommands;
-        canvas.MarkAdded += AddMark;
-        canvas.MarkMoved += (index, mark) => ChangeMark(index, mark);
-        canvas.MarkDeleted += index => ChangeMark(index, null);
-        canvas.TextRequested += AddText;
-        canvas.SignatureRequested += AddSignature;
-        canvas.AlphaRequested += InstantAlpha;
+        BuildContextMenu();
+        singleCanvas.AllowEditing = !preview;
+        singleCanvas.InsetChanged += SetImageInset;
+        BindCanvas(singleCanvas);
+        SetupTiff();
         playback.Tick += (_, _) => AdvanceFrame();
         IsVisibleChanged += (_, _) =>
         {
@@ -76,16 +73,16 @@ public sealed partial class ImageView : UserControl, IDocumentView
 
         var root = new DockPanel { LastChildFill = true };
         root.SetResourceReference(BackgroundProperty, "Canvas");
-        var tools = new StackPanel();
+        var tools = commandStack;
         tools.SetResourceReference(Panel.BackgroundProperty, "Panel");
         DockPanel.SetDock(tools, Dock.Top);
         root.Children.Add(tools);
         var view = new WrapPanel { Margin = new Thickness(7, 4, 7, 4) };
         view.Children.Add(Group(
-            Icon("\uE71F", "缩小", () => canvas.StepZoom(-1), tooltip: "缩小　Ctrl+−"),
-            Icon("\uE8A3", "放大", () => canvas.StepZoom(1), tooltip: "放大　Ctrl++"),
-            Icon("\uE9A6", "适应窗口", canvas.Fit, tooltip: "适应窗口　Ctrl+0"),
-            Command("实际像素", canvas.ActualPixels, "1:1", "实际像素　Ctrl+1")));
+            Icon("\uE71F", "缩小", () => StepImageZoom(-1), tooltip: "缩小　Ctrl+−"),
+            Icon("\uE8A3", "放大", () => StepImageZoom(1), tooltip: "放大　Ctrl++"),
+            Icon("\uE9A6", "适应窗口", FitImage, tooltip: "适应窗口　Ctrl+0"),
+            Command("实际像素", ActualImagePixels, "1:1", "实际像素　Ctrl+1")));
         prevButton = Icon("\uE76B", "上一帧", () => SetFrame(frame - 1));
         nextButton = Icon("\uE76C", "下一帧", () => SetFrame(frame + 1));
         playButton = Icon("\uE768", "播放动画", TogglePlayback);
@@ -94,6 +91,11 @@ public sealed partial class ImageView : UserControl, IDocumentView
         frameTools.Children.Add(playButton);
         view.Children.Add(frameTools);
         tools.Children.Add(view);
+        tools.PreviewKeyDown += (_, args) =>
+        {
+            if (tools.Parent != root)
+                OnEditorKeyDown(tools, args);
+        };
 
         undoButton = Icon("\uE7A7", "撤销", Undo, tooltip: "撤销　Ctrl+Z");
         redoButton = Icon("\uE7A6", "重做", Redo, tooltip: "重做　Ctrl+Y");
@@ -131,10 +133,19 @@ public sealed partial class ImageView : UserControl, IDocumentView
             colors.SelectionChanged += (_, _) =>
             {
                 if (colors.SelectedIndex >= 0)
-                    canvas.MarkColor = palette[colors.SelectedIndex];
+                {
+                    singleCanvas.MarkColor = palette[colors.SelectedIndex];
+                    foreach (var page in tiffPages.RealizedContent.OfType<ImageCanvas>())
+                        page.MarkColor = singleCanvas.MarkColor;
+                }
             };
             var widths = Choice("线条粗细", ["细线", "中线", "粗线"], 1);
-            widths.SelectionChanged += (_, _) => canvas.MarkWidth = widths.SelectedIndex switch { 0 => 1.5, 2 => 7, _ => 3 };
+            widths.SelectionChanged += (_, _) =>
+            {
+                singleCanvas.MarkWidth = widths.SelectedIndex switch { 0 => 1.5, 2 => 7, _ => 3 };
+                foreach (var page in tiffPages.RealizedContent.OfType<ImageCanvas>())
+                    page.MarkWidth = singleCanvas.MarkWidth / Math.Min(1, tiffScale);
+            };
             editing.Add(colors);
             editing.Add(widths);
             markup.Children.Add(colors);
@@ -163,10 +174,10 @@ public sealed partial class ImageView : UserControl, IDocumentView
         status.SetResourceReference(ForegroundProperty, "Muted");
         DockPanel.SetDock(bar, Dock.Bottom);
         root.Children.Add(bar);
-        var surface = new Border { Child = canvas, BorderThickness = new Thickness(0, 1, 0, 0) };
-        surface.SetResourceReference(BackgroundProperty, "Canvas");
-        surface.SetResourceReference(BorderBrushProperty, "Line");
-        root.Children.Add(surface);
+        imageSurface.Child = singleCanvas;
+        imageSurface.SetResourceReference(BackgroundProperty, "Canvas");
+        imageSurface.SetResourceReference(BorderBrushProperty, "Line");
+        root.Children.Add(imageSurface);
         Content = root;
         Status("正在读取图片…");
         UpdateCommands();
@@ -198,7 +209,19 @@ public sealed partial class ImageView : UserControl, IDocumentView
                 return;
             document = loaded;
             renderLimited = loaded.Limited;
-            SetFrame(0);
+            string extension = Path.GetExtension(path).ToLowerInvariant();
+            tiffMode = loaded.Pictures.Count > 1 && extension is ".tif" or ".tiff";
+            if (tiffMode)
+            {
+                imageSurface.Child = tiffScroll;
+                EnsureFrame(0);
+                FitImage();
+                FocusTiff();
+                ReportSize();
+            }
+            else
+                SetFrame(0);
+            afterLoad?.Invoke(); afterLoad=null;
             Status(loaded.Limited ? "图片帧数或总尺寸过大，已载入部分帧。" : "");
             if (preview && loaded.Animated)
                 StartPlayback();
@@ -225,11 +248,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
         if (document is null || index < 0 || index >= document.Pictures.Count || busy)
             return;
         frame = index;
-        if (!history.ContainsKey(frame))
-        {
-            var state = new EditState(document.Pictures[index].Bitmap, []);
-            history.Add(frame, new FrameEdits(state));
-        }
+        EnsureFrame(frame);
         Display(reset: true);
     }
 
@@ -279,8 +298,12 @@ public sealed partial class ImageView : UserControl, IDocumentView
     {
         materialized = null;
         materializedState = null;
-        if (Current is { } state)
+        if (tiffMode)
+            DisplayTiff(reset);
+        else if (Current is { } state)
             canvas.Update(state.Bitmap, state.Marks, reset);
+        if (!tiffMode)
+            ReportSize();
         UpdateCommands();
     }
 
@@ -402,19 +425,23 @@ public sealed partial class ImageView : UserControl, IDocumentView
         }
     }
 
-    public async Task<bool> SaveAsAsync()
+    public Task<bool> SaveAsAsync() => SaveImageAsync(false);
+
+    private async Task<bool> SaveImageAsync(bool currentPageOnly)
     {
         if (!CanEdit || Edits is not { } edits || playback.IsEnabled)
             return false;
         var state = edits.Current;
         var formats = ImageRaster.ExportFormats;
         string extension = Path.GetExtension(path).ToLowerInvariant();
-        string canonical = extension switch { ".tif" => ".tiff", ".jpeg" or ".jfif" => ".jpg", _ => extension };
+        string canonical = currentPageOnly ? ".png" : extension switch { ".tif" => ".tiff", ".jpeg" or ".jfif" => ".jpg", _ => extension };
         int index = Array.FindIndex(formats, format => format.Extension == canonical);
+        bool multipage = document?.Pictures.Count > 1;
         var dialog = new SaveFileDialog
         {
-            Title = document?.Pictures.Count > 1 ? "导出当前帧" : "导出图片",
-            FileName = Path.GetFileNameWithoutExtension(path) + (document?.Pictures.Count > 1 ? $"-{frame + 1}" : ""),
+            Title = tiffMode ? currentPageOnly ? "导出当前页" : "导出 TIFF 或当前页" : multipage ? "导出当前帧" : "导出图片",
+            FileName = Path.GetFileNameWithoutExtension(path) + (tiffMode && !currentPageOnly ? " - 副本" :
+                multipage ? $"-{frame + 1}" : ""),
             InitialDirectory = Path.GetDirectoryName(path),
             OverwritePrompt = true,
             AddExtension = true,
@@ -427,10 +454,10 @@ public sealed partial class ImageView : UserControl, IDocumentView
             if (dialog.ShowDialog(Window.GetWindow(this)) != true)
                 return false;
             var file = dialog.FileName;
-            if (document?.Pictures.Count > 1 &&
+            if (multipage &&
                 string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
             {
-                Status("请使用其他文件名导出当前帧。");
+                Status("请使用其他文件名导出。");
                 return false;
             }
             var resultExtension = Path.GetExtension(file).ToLowerInvariant();
@@ -439,13 +466,33 @@ public sealed partial class ImageView : UserControl, IDocumentView
                 Status("请选择受支持的图片扩展名。");
                 return false;
             }
-            var source = Flatten(state);
             bool overwrite = File.Exists(file);
-            await Task.Run(() => ImageRaster.Export(source, file, resultExtension, overwrite));
+            bool wholeTiff = tiffMode && !currentPageOnly && resultExtension is ".tif" or ".tiff";
+            if (wholeTiff)
+            {
+                if (renderLimited)
+                {
+                    Status("部分页面未载入。请使用“导出当前页”。");
+                    return false;
+                }
+                var pages = Enumerable.Range(0, document!.Pictures.Count).Select(i => Flatten(StateAt(i))).ToArray();
+                await Task.Run(() => ImageRaster.ExportTiff(pages, file, overwrite));
+            }
+            else
+            {
+                var source = Flatten(state);
+                await Task.Run(() => ImageRaster.Export(source, file, resultExtension, overwrite));
+            }
             if (disposed)
                 return true;
             bool dirty = IsDirty;
-            edits.Saved = state;
+            if (wholeTiff)
+            {
+                foreach (var historyEntry in history.Values)
+                    historyEntry.Saved = historyEntry.Current;
+            }
+            else
+                edits.Saved = state;
             if (dirty != IsDirty)
                 DirtyChanged?.Invoke(this, EventArgs.Empty);
             Status($"已导出 {Path.GetFileName(file)}");
@@ -512,7 +559,9 @@ public sealed partial class ImageView : UserControl, IDocumentView
 
     private void StartTool(ImageTool tool, string text)
     {
-        canvas.Tool = tool;
+        singleCanvas.Tool = tool;
+        foreach (var page in tiffPages.RealizedContent.OfType<ImageCanvas>())
+            page.Tool = tool;
         UpdateToolButtons();
         Status(text);
         canvas.Focus();
@@ -529,6 +578,8 @@ public sealed partial class ImageView : UserControl, IDocumentView
             markupButton.ClearValue(Control.BackgroundProperty);
             StartTool(ImageTool.Pan, "");
         }
+        if (tiffMode)
+            HighlightTiffPage();
         markupButton.ToolTip = opening ? "隐藏标注工具" : "显示标注工具";
     }
 
@@ -536,7 +587,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
     {
         foreach (var pair in toolButtons)
         {
-            if (canvas.Tool == pair.Key)
+            if (singleCanvas.Tool == pair.Key)
             {
                 pair.Value.SetResourceReference(Control.BorderBrushProperty, "Accent");
                 pair.Value.SetResourceReference(Control.ForegroundProperty, "Accent");
@@ -563,7 +614,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
         cropButton.IsEnabled = available && !canvas.Selection.IsEmpty;
         undoButton.IsEnabled = available && Edits?.CanUndo == true;
         redoButton.IsEnabled = available && Edits?.CanRedo == true;
-        frameTools.Visibility = document?.Pictures.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        frameTools.Visibility = !tiffMode && document?.Pictures.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         prevButton.IsEnabled = !busy && !playback.IsEnabled && frame > 0;
         nextButton.IsEnabled = !busy && !playback.IsEnabled && frame + 1 < document?.Pictures.Count;
         playButton.Visibility = document?.Animated == true ? Visibility.Visible : Visibility.Collapsed;
@@ -573,7 +624,8 @@ public sealed partial class ImageView : UserControl, IDocumentView
         infoButton.IsEnabled = document is not null;
         if (image is null)
             return;
-        var size = $"{image.PixelWidth:N0} × {image.PixelHeight:N0} 像素 · {canvas.Zoom * VisualTreeHelper.GetDpi(canvas).DpiScaleX:P0}";
+        double scale = (tiffMode ? tiffScale : canvas.Zoom) * VisualTreeHelper.GetDpi(imageSurface).DpiScaleX;
+        var size = $"{image.PixelWidth:N0} × {image.PixelHeight:N0} 像素 · {scale:P0}";
         if (document?.Pictures.Count > 1)
             size += $" · {frame + 1} / {document.Pictures.Count}";
         if (!canvas.Selection.IsEmpty)
@@ -584,7 +636,11 @@ public sealed partial class ImageView : UserControl, IDocumentView
     private void SetBusy(bool value)
     {
         busy = value;
-        canvas.AllowEditing = !value && !preview && !playback.IsEnabled;
+        singleCanvas.AllowEditing = !value && !preview && !playback.IsEnabled;
+        foreach (var page in tiffPages.RealizedContent.OfType<ImageCanvas>())
+            page.AllowEditing = !value && !preview;
+        if (!value)
+            QueueTiffRefresh();
         UpdateCommands();
     }
 
@@ -592,19 +648,22 @@ public sealed partial class ImageView : UserControl, IDocumentView
 
     private void OnEditorKeyDown(object sender, KeyEventArgs e)
     {
-        if (!Ready || e.OriginalSource is TextBox)
+        if (!Ready || e.OriginalSource is TextBox or ComboBox || Keyboard.FocusedElement is TextBox or ComboBox)
             return;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
         {
             switch (e.Key)
             {
                 case Key.Add:
-                case Key.OemPlus: canvas.StepZoom(1); break;
+                case Key.OemPlus: StepImageZoom(1); break;
                 case Key.Subtract:
-                case Key.OemMinus: canvas.StepZoom(-1); break;
-                case Key.D0: canvas.Fit(); break;
-                case Key.D1: canvas.ActualPixels(); break;
-                case Key.A when CanEdit: canvas.SelectAll(); UpdateToolButtons(); break;
+                case Key.OemMinus: StepImageZoom(-1); break;
+                case Key.D0: FitImage(); break;
+                case Key.D1: ActualImagePixels(); break;
+                case Key.A when CanEdit:
+                    StartTool(ImageTool.Select, "");
+                    canvas.SelectAll();
+                    break;
                 case Key.C: CopySelection(); break;
                 case Key.Z when CanEdit:
                     if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
@@ -619,6 +678,8 @@ public sealed partial class ImageView : UserControl, IDocumentView
             }
             e.Handled = true;
         }
+        else if (tiffMode && Keyboard.Modifiers == ModifierKeys.None && TiffKey(e.Key))
+            e.Handled = true;
         else if (e.Key == Key.Delete && canvas.DeleteSelection())
             e.Handled = true;
         else if (e.Key == Key.Enter && cropButton.IsEnabled && ReferenceEquals(e.OriginalSource, canvas))
@@ -639,6 +700,10 @@ public sealed partial class ImageView : UserControl, IDocumentView
             return;
         disposed = true;
         playback.Stop();
+        StopTiffWheel();
+        FinishTiffPan();
+        ReleaseTiffWindow();
+        tiffPages.ClearPages();
         lifetime.Cancel();
         lifetime.Dispose();
         history.Clear();

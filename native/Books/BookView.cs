@@ -1,64 +1,70 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Threading;
 
 namespace ViewEverything.Native;
 
-internal sealed class BookView : DocumentView
+internal sealed class BookView : DocumentView, IReadingSurface
 {
-    private readonly FlowDocumentScrollViewer reader = new()
+    private readonly BookStrip reader = new();
+    private readonly ComboBox choices = new()
     {
-        MinZoom = 65, MaxZoom = 245, ZoomIncrement = 10,
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, IsSelectionEnabled = true
+        Margin = new Thickness(5, 0, 5, 0), VerticalContentAlignment = VerticalAlignment.Center
     };
-    private readonly ComboBox choices = new() { Width = 300, Margin = new Thickness(4, 1, 4, 1), VerticalContentAlignment = VerticalAlignment.Center };
     private readonly TextBlock counter = Ui.Label("", 12);
     private readonly Button back;
     private readonly Button next;
     private readonly Button? export;
+    private readonly Button reset;
     private BookPackage? book;
-    private NativeMarkup.Page? page;
-    private CancellationTokenSource? loading;
-    private int chapter = -1;
     private bool requested;
-    private bool initializing;
-    private string? requestedAnchor;
+    private bool settingChoice;
+
+    public FrameworkElement CommandBar => Tools;
+    public Size? NaturalPageSize { get; private set; }
+    public event Action<Size>? PageSizeAvailable;
 
     public BookView(string path, bool preview) : base(path, preview)
     {
-        back = Tool("上一章", () => Choose(chapter - 1));
+        var navigation = ReadingCommands.Group(Tools);
+        back = ReadingCommands.Icon(navigation, "\uE76B", "上一章", () => Choose(reader.Current - 1), "Alt+←");
         AutomationProperties.SetName(choices, "章节");
+        choices.Width = preview ? 144 : 215;
         choices.SelectionChanged += (_, _) =>
         {
-            if (!initializing && choices.SelectedIndex >= 0)
-                _ = Run(() => ShowChapter(choices.SelectedIndex, requestedAnchor));
-            requestedAnchor = null;
+            if (!settingChoice && choices.SelectedIndex >= 0) Choose(choices.SelectedIndex);
         };
-        Tools.Children.Add(choices);
-        next = Tool("下一章", () => Choose(chapter + 1));
-        Tool("A−", () => AdjustZoom(-10), "缩小");
-        Tool("A+", () => AdjustZoom(10), "放大");
-        Tool("100%", () =>
-        {
-            reader.Zoom = 100;
-            NativeMarkup.FitImages(page, reader);
-        }, "重置大小");
-        if (!preview) export = Tool("导出文本", () => _ = SaveAsAsync());
+        navigation.Children.Add(choices);
+        next = ReadingCommands.Icon(navigation, "\uE76C", "下一章", () => Choose(reader.Current + 1), "Alt+→");
+
+        var scale = ReadingCommands.Group(Tools);
+        ReadingCommands.Icon(scale, "\uE71F", "缩小", () => AdjustZoom(-10), "Ctrl+−");
+        reset = Ui.Action("100%", () => SetZoom(100), "重置大小 · Ctrl+0");
+        AutomationProperties.SetName(reset, "重置阅读大小");
+        scale.Children.Add(reset);
+        ReadingCommands.Icon(scale, "\uE8A3", "放大", () => AdjustZoom(10), "Ctrl+＋");
+        if (!preview)
+            export = ReadingCommands.Icon(ReadingCommands.Group(Tools), "\uE74E", "导出本章文本", () => _ = SaveAsAsync(), "Ctrl+S");
+
         counter.Margin = new Thickness(8, 0, 5, 0);
         counter.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         Tools.Children.Add(counter);
-        reader.SetResourceReference(BackgroundProperty, "Panel");
-        reader.SizeChanged += (_, _) => NativeMarkup.FitImages(page, reader);
         Layout.Children.Add(reader);
+        reader.CurrentChanged += UpdateCurrent;
+        reader.PageRealized += _ => UpdateControls();
+        reader.LinkClicked += FollowLink;
+        reader.SizeAvailable += size =>
+        {
+            if (NaturalPageSize is not null) return;
+            NaturalPageSize = size;
+            PageSizeAvailable?.Invoke(size);
+        };
         Loaded += (_, _) =>
         {
             if (requested) return;
@@ -66,8 +72,18 @@ internal sealed class BookView : DocumentView
             _ = Run(OpenBook);
         };
         PreviewKeyDown += OnReaderKey;
+        PreviewMouseWheel += (_, args) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.Control) return;
+            AdjustZoom(args.Delta > 0 ? 10 : -10);
+            args.Handled = true;
+        };
         UpdateControls();
     }
+
+    public void SetCommandBarHosted(bool hosted) => ReadingCommands.Host(Layout, Tools, hosted);
+
+    public void SetTopInset(double dips) => reader.SetInset(dips);
 
     private async Task OpenBook()
     {
@@ -76,73 +92,35 @@ internal sealed class BookView : DocumentView
         BookPackage loaded = await Task.Run(() => BookPackage.Open(FilePath, token), token);
         token.ThrowIfCancellationRequested();
         book = loaded;
-        initializing = true;
-        for (int i = 0; i < book.Chapters.Count; i++)
-            choices.Items.Add($"{i + 1} · {book.Chapters[i].Title}");
-        initializing = false;
+        string[] labels = new string[book.Chapters.Count];
+        for (int i = 0; i < labels.Length; i++) labels[i] = $"{i + 1} · {book.Chapters[i].Title}";
+        settingChoice = true;
+        choices.ItemsSource = labels;
+        settingChoice = false;
+
         if (book.Comic)
         {
-            back.Content = "上一页";
-            next.Content = "下一页";
+            ReadingCommands.Label(back, "上一页", "Alt+←");
+            ReadingCommands.Label(next, "下一页", "Alt+→");
+            AutomationProperties.SetName(choices, "页码");
             if (export is not null) export.Visibility = Visibility.Collapsed;
         }
         choices.ToolTip = book.Author.Length > 0 ? $"{book.Title} · {book.Author}" : book.Title;
-        Choose(0);
-    }
-
-    private void Choose(int index, string? anchor = null)
-    {
-        if (book is null || index < 0 || index >= book.Chapters.Count) return;
-        if (choices.SelectedIndex == index)
-        {
-            if (anchor is not null) ScrollTo(anchor);
-            return;
-        }
-        requestedAnchor = anchor;
-        choices.SelectedIndex = index;
-    }
-
-    private async Task ShowChapter(int index, string? anchor)
-    {
-        if (book is null) return;
-        loading?.Cancel();
-        using var current = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Token);
-        loading = current;
-        chapter = index;
-        page = null;
-        reader.Document = null;
-        Notice(book.Comic ? "正在加载页面…" : "正在加载章节…");
+        reader.Open(book, token);
+        Notice("");
         UpdateControls();
-        try
-        {
-            var content = await Task.Run(() => book.Read(index, current.Token), current.Token);
-            current.Token.ThrowIfCancellationRequested();
-            var native = NativeMarkup.Render(content.Markup, content.Images, FollowLink, book.Comic);
-            page = native;
-            reader.Document = native.Document;
-            NativeMarkup.FitImages(page, reader);
-            if (anchor is not null) ScrollTo(anchor);
-            Notice("");
-        }
-        finally
-        {
-            if (ReferenceEquals(loading, current))
-            {
-                loading = null;
-                UpdateControls();
-            }
-        }
     }
 
-    private void FollowLink(string reference)
+    private void Choose(int index, string? anchor = null) => reader.GoTo(index, anchor);
+
+    private void FollowLink(int from, string reference)
     {
-        if (book is null || chapter < 0) return;
-        string current = book.Chapters[chapter].Path;
+        if (book is null || from < 0 || from >= book.Chapters.Count) return;
+        string current = book.Chapters[from].Path;
         string? resolved = BookPackage.Resolve(current, reference);
         if (resolved is null) return;
-
-        string? anchor = reference.Contains('#') ? Uri.UnescapeDataString(reference[(reference.IndexOf('#') + 1)..]) : null;
-        if (resolved == current && anchor is not null) { ScrollTo(anchor); return; }
+        int hash = reference.IndexOf('#');
+        string? anchor = hash >= 0 ? Uri.UnescapeDataString(reference[(hash + 1)..]) : null;
         for (int i = 0; i < book.Chapters.Count; i++)
         {
             if (!string.Equals(book.Chapters[i].Path, resolved, StringComparison.Ordinal)) continue;
@@ -151,60 +129,68 @@ internal sealed class BookView : DocumentView
         }
     }
 
-    private void ScrollTo(string anchor)
+    private void UpdateCurrent(int index)
     {
-        if (page?.Anchors.TryGetValue(anchor, out FrameworkContentElement? target) != true) return;
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-        {
-            if (target is not null) NativeMarkup.BringAnchorIntoView(reader, target);
-        }));
+        settingChoice = true;
+        choices.SelectedIndex = index;
+        settingChoice = false;
+        UpdateControls();
     }
 
-    private void AdjustZoom(int delta)
+    private void AdjustZoom(int delta) => SetZoom(reader.Zoom + delta);
+
+    private void SetZoom(double value)
     {
-        reader.Zoom = Math.Clamp(reader.Zoom + delta, reader.MinZoom, reader.MaxZoom);
-        NativeMarkup.FitImages(page, reader);
+        reader.SetZoom(value);
+        reset.Content = $"{reader.Zoom:0}%";
     }
 
     private void UpdateControls()
     {
         int count = book?.Chapters.Count ?? 0;
-        back.IsEnabled = count > 0 && chapter > 0;
-        next.IsEnabled = count > 0 && chapter + 1 < count;
+        int index = reader.Current;
+        back.IsEnabled = count > 0 && index > 0;
+        next.IsEnabled = index >= 0 && index + 1 < count;
         choices.IsEnabled = count > 0;
-        counter.Text = count > 0 ? $"{chapter + 1} / {count}" : "";
-        if (export is not null) export.IsEnabled = page is not null && book?.Comic == false;
+        counter.Text = index >= 0 ? $"{index + 1} / {count}" : "";
+        if (export is not null) export.IsEnabled = reader.CurrentDocument is not null && book?.Comic == false;
     }
 
     private void OnReaderKey(object sender, KeyEventArgs args)
     {
-        if (args.OriginalSource is not DependencyObject source || ItemsControl.ItemsControlFromItemContainer(source) is ComboBox
-            || choices.IsKeyboardFocusWithin) return;
-        if (Keyboard.Modifiers == ModifierKeys.Control && args.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
+        var key = args.Key == Key.System ? args.SystemKey : args.Key;
+        if (choices.IsKeyboardFocusWithin || choices.IsDropDownOpen) return;
+        if (Keyboard.Modifiers == ModifierKeys.Control)
         {
-            AdjustZoom(args.Key is Key.OemPlus or Key.Add ? 10 : -10);
-            args.Handled = true;
+            if (key is Key.OemPlus or Key.Add) AdjustZoom(10);
+            else if (key is Key.OemMinus or Key.Subtract) AdjustZoom(-10);
+            else if (key is Key.D0 or Key.NumPad0) SetZoom(100);
+            else if (key == Key.Home) Choose(0);
+            else if (key == Key.End && book is not null) Choose(book.Chapters.Count - 1);
+            else return;
         }
-        else if (!Preview && Keyboard.Modifiers == ModifierKeys.Alt && args.Key is Key.Left or Key.Right)
+        else if (Keyboard.Modifiers == ModifierKeys.Alt && key is Key.Left or Key.Right)
+            Choose(reader.Current + (key == Key.Left ? -1 : 1));
+        else if (Keyboard.Modifiers == ModifierKeys.None && key is Key.PageUp or Key.PageDown)
         {
-            Choose(chapter + (args.Key == Key.Left ? -1 : 1));
-            args.Handled = true;
+            if (key == Key.PageUp) reader.PageUp();
+            else reader.PageDown();
         }
+        else return;
+        args.Handled = true;
     }
 
     public override Task<bool> SaveAsAsync()
     {
-        if (Preview || page is null || book?.Comic != false) return Task.FromResult(false);
-        string text = new TextRange(page.Document.ContentStart, page.Document.ContentEnd).Text.Trim();
-        return Export(Ui.Name(FilePath, $"-{chapter + 1}.txt"), stream =>
+        if (Preview || reader.CurrentDocument is not { } document || book?.Comic != false) return Task.FromResult(false);
+        string text = new TextRange(document.ContentStart, document.ContentEnd).Text.Trim();
+        return Export(Ui.Name(FilePath, $"-{reader.Current + 1}.txt"), stream =>
             stream.WriteAsync(Encoding.UTF8.GetBytes(text)).AsTask(), clean: false);
     }
 
     public override void Dispose()
     {
         base.Dispose();
-        loading?.Cancel();
-        page = null;
-        reader.Document = null;
+        reader.Release();
     }
 }

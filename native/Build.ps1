@@ -1,32 +1,59 @@
-param([switch]$Install)
+param([switch]$Install,[switch]$Offline)
 $ErrorActionPreference='Stop'
-Set-Location $PSScriptRoot
-$d='dotnet'
-if(-not (dotnet --list-sdks|Select-String '^10\.')){$d=Join-Path $env:LOCALAPPDATA 'ViewEverything-SDK\dotnet.exe'}
-& $d restore --locked-mode
-if($LASTEXITCODE){throw 'NuGet restore failed'}
-$stage=Join-Path $PSScriptRoot 'obj\native-package'
-if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force}
-& $d publish -c Release --no-restore -o $stage -p:DebugType=None -p:PublishDocumentationFile=false
-if($LASTEXITCODE){throw 'Publish failed'}
-$notice=Join-Path $stage 'licenses';New-Item -ItemType Directory -Force $notice|Out-Null
-$files=@{
-  'AssimpNetter.txt'=Join-Path $HOME '.nuget\packages\assimpnetter\6.0.5\License.txt'
-  'Magick.NET.txt'=Join-Path $HOME '.nuget\packages\magick.net-q8-x64\15.1.2\Notice.txt'
-  'SharpVectors.txt'=Join-Path $HOME '.nuget\packages\sharpvectors\1.8.6\lib\License.txt'
-  'PDFsharp.txt'=Join-Path $HOME '.nuget\packages\pdfsharp\6.2.4\LICENSE.txt'
+$root = $PSScriptRoot
+$project = Join-Path $root 'ViewEverything.csproj'
+$dotnet = 'dotnet'
+if (-not (dotnet --list-sdks | Select-String '^10\.')) {
+    $dotnet = Join-Path $env:LOCALAPPDATA 'ViewEverything-SDK\dotnet.exe'
+    if (!(Test-Path -LiteralPath $dotnet)) { throw '构建需要 .NET 10 SDK' }
 }
-foreach($p in $files.GetEnumerator()){if(Test-Path -LiteralPath $p.Value){Copy-Item -LiteralPath $p.Value -Destination (Join-Path $notice $p.Key)}}
-if(!(Test-Path -LiteralPath (Join-Path $stage 'licenses\PDFium-162.0.8230-notices.zip'))){throw 'PDFium notices missing'}
-New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'release')|Out-Null
-$zip=Join-Path $PSScriptRoot 'release\ViewEverything-native.zip'
-if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip}
-[IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
-if($Install){
-  $dest=Join-Path $env:LOCALAPPDATA 'Programs\ViewEverythingNative'
-  if((Test-Path -LiteralPath $dest)-and !(Test-Path -LiteralPath (Join-Path $dest 'ViewEverything.runtimeconfig.json'))){throw 'Target contains another app'}
-  New-Item -ItemType Directory -Force $dest|Out-Null
-  Copy-Item -Path "$stage\*" -Destination $dest -Recurse -Force
-  Write-Output (Join-Path $dest 'ViewEverything.exe')
+$restore = @('restore', $project, '--locked-mode')
+if ($Offline) { $restore += @('--source', $root, '-p:NuGetAudit=false') }
+& $dotnet @restore
+if ($LASTEXITCODE) { throw 'NuGet restore failed' }
+$stage = Join-Path $root 'obj\native-package'
+if (Test-Path -LiteralPath $stage) {
+    $existing = Get-Item -LiteralPath $stage
+    if ($existing.LinkType -or $existing.Parent.LinkType -or $existing.FullName -ne $stage) { throw 'Unexpected publish location' }
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}
+& $dotnet publish $project -c Release --no-restore -o $stage -p:DebugType=None -p:PublishDocumentationFile=false -warnaserror
+if ($LASTEXITCODE) { throw 'Publish failed' }
+$notice = Join-Path $stage 'licenses'
+$nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget\packages' }
+$files = @{
+    'AssimpNetter.txt'='assimpnetter\6.0.5\License.txt'
+    'Magick.NET-NOTICE.txt'='magick.net-q8-x64\15.1.2\Notice.txt'
+    'SharpVectors.txt'='sharpvectors\1.8.6\lib\License.txt'
+    'Microsoft.Extensions.Logging.Abstractions.txt'='microsoft.extensions.logging.abstractions\8.0.3\LICENSE.TXT'
+    'Microsoft.Extensions.DependencyInjection.Abstractions.txt'='microsoft.extensions.dependencyinjection.abstractions\8.0.2\LICENSE.TXT'
+}
+foreach ($item in $files.GetEnumerator()) {
+    Copy-Item -LiteralPath (Join-Path $nuget $item.Value) -Destination (Join-Path $notice $item.Key)
+}
+foreach ($file in 'ViewEverything.exe','pdfium.dll','assimp.dll','Magick.Native-Q8-x64.dll','licenses\PDFium-162.0.8230-notices.zip','licenses\PDFsharp-6.2.4-LICENSE.txt','licenses\LiquidGlass.txt','licenses\OpenMcdf.txt','licenses\SharpCompress.txt') {
+    if (!(Test-Path -LiteralPath (Join-Path $stage $file))) { throw "Missing $file" }
+}
+if ((Get-ChildItem -LiteralPath $stage -Recurse -Filter '*WebView2*') -or
+    (Select-String -LiteralPath "$stage\ViewEverything.deps.json" -Pattern 'WebView2')) { throw 'Browser runtime found' }
+$release = Join-Path $root 'release'
+New-Item -ItemType Directory -Force $release | Out-Null
+$zip = Join-Path $release 'ViewEverything-native.zip'
+$tmp = $zip + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+try {
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage,$tmp,[IO.Compression.CompressionLevel]::Optimal,$false)
+    [IO.File]::Move($tmp,$zip,$true)
+} finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
+if ($Install) {
+    $dest = Join-Path $env:LOCALAPPDATA 'Programs\ViewEverything'
+    $exe = Join-Path $dest 'ViewEverything.exe'
+    if (Get-Process ViewEverything -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) { throw '请先从托盘退出 ViewEverything' }
+    if (Test-Path -LiteralPath $dest) {
+        $base = Get-Item -LiteralPath $dest
+        if ($base.LinkType -or !(Test-Path -LiteralPath "$dest\ViewEverything.runtimeconfig.json")) { throw '目标目录不属于 ViewEverything' }
+    }
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    Copy-Item -Path "$stage\*" -Destination $dest -Recurse -Force
+    Write-Output $exe
 }
 Write-Output $zip

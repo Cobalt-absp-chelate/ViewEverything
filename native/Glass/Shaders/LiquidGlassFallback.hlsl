@@ -19,7 +19,7 @@ float4 Glass(float2 uv : TEXCOORD0) : COLOR0
     float2 outward = normalize(m + sides * 0.005) * sign(position);
     float2 bend = outward * (rim * rim * (1.2 - 0.45 * rim) * bevel * (0.6 + clarity)) / frame.xy;
     float4 color = tex2D(scene, saturate(uv + bend));
-    float3 glass = lerp(color.rgb, float3(0.93, 0.965, 0.995), 0.72 - 0.63 * clarity);
+    float3 glass = lerp(color.rgb, float3(0.985, 0.988, 0.994), 0.72 - 0.63 * clarity);
     glass += float3(0.08, 0.10, 0.12) * (1.0 - color.a);
     float rimLight = saturate(1.0 - abs(distance + 1.35) * 0.6);
     float direction = saturate(dot(outward, float2(-0.55, -0.83))) * 0.71 + 0.19;

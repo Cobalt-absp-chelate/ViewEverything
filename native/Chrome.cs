@@ -37,6 +37,7 @@ internal sealed partial class Workspace
     {
         foreach(var lens in lenses)lens.Clarity=App.Settings.transparency/100d;
         if(!rebuild)return;
+        ReleaseCommands();
         root.Children.Clear();scene.Children.Clear();shell.Children.Clear();lenses.Clear();overlay.Children.Clear();
         if(host.Parent is Panel parent)parent.Children.Remove(host);
         root.Children.Add(scene);root.Children.Add(shell);root.Children.Add(overlay);
@@ -46,21 +47,16 @@ internal sealed partial class Workspace
         tabs=null;tabScroll=null;heading=null;tabBodies.Clear();
         var loaded=CurrentFile!=null;
         bool side=loaded&&VerticalTabs&&!sidebarHidden&&App.Settings.sidebar&&!fullscreen;
-        var top=fullscreen?0:Theme.Glass?58:Theme.Fluent?46:52;
+        var top=fullscreen?0:Theme.Glass?56:Theme.Fluent?46:48;
         var under=loaded&&!IsQuick&&!fullscreen&&(Theme.Glass||VerticalTabs&&!side)&&Documents.Count>1?39:0;
-        if(!loaded||Theme.Glass){
-            FrameworkElement wall=Theme.Glass?new Tide():new Landscape();wall.IsHitTestVisible=false;
-            scene.Children.Add(wall);
-            if(loaded)scene.Children.Add(new Border{Background=Theme.Paint("#ACF9FAFC")});
-        }
-        if(Theme.Fluent&& !loaded)scene.Children.Add(new Border{Background=Theme.Paint("#C9F4F6F8")});
+        var immersive=Theme.Glass&&CurrentFile?.View is IReadingSurface;
+        scene.Background=Theme.Brush("Canvas");
+        if(Theme.Glass&&!fullscreen&&loaded)AddScrollEdge(top+under+15);
+        tabOffset=under;
         if(loaded){
-            host.Margin=fullscreen?new Thickness(0):new Thickness(side?200:Theme.Glass?9:0,top+under,Theme.Glass?9:0,Theme.Glass?9:0);
+            host.Margin=fullscreen||immersive?new Thickness(0):new Thickness(side?200:0,top+under,0,0);
             host.Background=Theme.Brush("Panel");
-            host.CornerRadius=new CornerRadius(Theme.Glass?15:0);
-            host.Clip=null;
-            host.SizeChanged-=RoundHost;
-            if(Theme.Glass){host.SizeChanged+=RoundHost;RoundHost(host,null);}
+
             scene.Children.Add(host);
         }else scene.Children.Add(Home());
         if(!fullscreen){
@@ -79,13 +75,22 @@ internal sealed partial class Workspace
                 shell.Children.Add(strip);
             }
         }
+        AttachCommands(top+under);
+        AddResizeHandles();
         RefreshTabs();
-        if(settings!=null){settings=null;ShowSettings();}
         if(gridVisible){gridVisible=false;ToggleGallery();}
+        else if(settings!=null){HideSettings();ShowSettings();}
     }
 
-    void RoundHost(object sender,SizeChangedEventArgs? e){
-        host.Clip=new RectangleGeometry(new Rect(0,0,host.ActualWidth,host.ActualHeight),15,15);
+    void RefreshQuickHeader(){
+        if(!IsVisible||!IsQuick||closing||fullscreen)return;
+        var old=shell.Children.OfType<DockPanel>().FirstOrDefault();
+        if(old==null)return;
+        var index=shell.Children.IndexOf(old);
+        shell.Children.RemoveAt(index);
+        var bar=TitleBar();bar.Height=Theme.Glass?56:Theme.Fluent?46:48;
+        bar.VerticalAlignment=VerticalAlignment.Top;shell.Children.Insert(index,bar);
+        lenses.RemoveAll(lens=>!lens.IsLoaded&&lens!=commandIsland&&!bar.IsAncestorOf(lens));
     }
     FrameworkElement TitleBar()
     {
@@ -122,25 +127,37 @@ internal sealed partial class Workspace
             var brand=Brand();brand.Margin=new Thickness(16,0,12,0);DockChild(bar,brand,Dock.Left);
         }
         var actions=Row();
+        bool narrow=IsQuick&&(ActualWidth>0?ActualWidth:Width)<655;
+        if(narrow){
+            actions.Children.Add(Bare("\uE76B","上一个",()=>Step(-1)));
+            actions.Children.Add(Bare("\uE76C","下一个",()=>Step(1)));
+            actions.Children.Add(Bare("\uE712","预览操作",()=>QuickMenu(actions)));
+            actions.Children.Add(Ui.Action("打开",Promote));
+        }else
         if(IsQuick){
-            actions.Children.Add(Bare("\uE892","上一个",()=>Step(-1)));
-            actions.Children.Add(Bare("\uE893","下一个",()=>Step(1)));
+            actions.Children.Add(Bare("\uE76B","上一个",()=>Step(-1)));
+            actions.Children.Add(Bare("\uE76C","下一个",()=>Step(1)));
             actions.Children.Add(Bare(slideTimer.IsEnabled?"\uE769":"\uE768","自动播放",()=>{if(slideTimer.IsEnabled)slideTimer.Stop();else slideTimer.Start();RefreshTheme(true);}));
             actions.Children.Add(Bare("\uE80A","索引表",ToggleGallery));
-            actions.Children.Add(Bare(QuickEditing?"\uE73E":"\uE70F",QuickEditing?"结束编辑":"编辑与标记",QuickEdit));
+            if(!QuickEditing && CurrentFile?.View is ImageView)
+                actions.Children.Add(Bare("\uE7AD","向左旋转 · 按住 Alt 向右旋转",()=>QuickAction(Keyboard.Modifiers.HasFlag(ModifierKeys.Alt))));
+            var media=CurrentFile?.View is MediaView;
+            if(CurrentFile?.View is not (ArchiveView or BookView or FailureView))
+                actions.Children.Add(Bare(QuickEditing?"\uE73E":media?"\uE8A7":"\uE70F",QuickEditing?"结束编辑":media?"修剪":"编辑与标记",QuickEdit));
+            if(CurrentFile?.View is ImageView or PdfView)actions.Children.Add(Bare("\uE8D2","识别文字  Ctrl+Shift+T",()=>_=RecognizeAsync()));
             actions.Children.Add(Bare("\uE72D","共享",Share));
             actions.Children.Add(Ui.Action("打开",Promote));
         }else{
             if(CurrentFile!=null){
-                if(!Theme.Fluent)actions.Children.Add(Bare("\uE8E5","打开文件  Ctrl+O",()=>Pick()));
-                actions.Children.Add(Bare("\uE78C","另存为  Ctrl+S",async()=>{if(CurrentFile?.View is {} view)await view.SaveAsAsync();}));
+                if(!Theme.Fluent && Documents.Count==1)actions.Children.Add(Bare("\uE8E5","打开文件  Ctrl+O",()=>Pick()));
+                if(CurrentFile.View is ImageView or PdfView)actions.Children.Add(Bare("\uE8D2","识别文字  Ctrl+Shift+T",()=>_=RecognizeAsync()));
                 actions.Children.Add(Bare("\uE946","文件信息  Ctrl+I",FileInfoPanel));
                 actions.Children.Add(Bare("\uE72D","共享",Share));
             }
-            actions.Children.Add(Bare("\uE713","设置  Ctrl+,",ShowSettings));
+            if(!Theme.Glass||CurrentFile==null)actions.Children.Add(Bare("\uE713","设置  Ctrl+,",ShowSettings));
             actions.Children.Add(Bare("\uE712","更多",()=>ShowMenu(actions)));
         }
-        if(Theme.Glass && actions.Children.Count>=4){
+        if(Theme.Glass && IsQuick && !narrow && actions.Children.Count>=4){
             var leftGroup=Row();
             int count=IsQuick?4:2;
             for(int index=0;index<count;index++){
@@ -163,8 +180,10 @@ internal sealed partial class Workspace
                 var n=Lens(nav);n.VerticalAlignment=VerticalAlignment.Center;n.Margin=new Thickness(0,0,10,0);
                 DockChild(bar,n,Dock.Left);
             }
-            heading=Ui.Label(CurrentFile?.Name??"ViewEverything",Theme.Glass?15:14,FontWeights.SemiBold);
+            heading=Ui.Label(CurrentFile?.Name??(Theme.Glass?"":"ViewEverything"),Theme.Glass?15:14,FontWeights.SemiBold);
             heading.IsHitTestVisible=false;
+            heading.HorizontalAlignment=HorizontalAlignment.Left;
+            if(Theme.Glass && CurrentFile!=null)heading.MaxWidth=IsQuick?158:160;
             bar.Children.Add(heading);
         }
         return bar;
@@ -197,14 +216,14 @@ internal sealed partial class Workspace
     internal void RefreshTabs()
     {
         Title=CurrentFile==null?"ViewEverything":CurrentFile.Name+(CurrentFile.Dirty?" •":"")+(IsQuick?" — 快速预览":" — ViewEverything");
-        if(heading!=null)heading.Text=(CurrentFile?.Name??"ViewEverything")+(CurrentFile?.Dirty==true?"  •":"");
+        if(heading!=null)heading.Text=(CurrentFile?.Name??(Theme.Glass?"":"ViewEverything"))+(CurrentFile?.Dirty==true?"  •":"");
         if(tabs==null)return;
         tabs.Children.Clear();tabBodies.Clear();
         foreach(var d in Documents){
             var selected=d==CurrentFile;
             var box=new Border{Height=VerticalTabs?(App.Settings.compact?34:41):34,CornerRadius=Theme.Fluent?new CornerRadius(8,8,0,0):new CornerRadius(Theme.Glass?15:6),
                 Margin=VerticalTabs?new Thickness(0,1,0,3):new Thickness(1,0,1,0),ToolTip=d.Path,
-                Background=selected?Theme.Brush("Panel"):Brushes.Transparent};
+                Background=selected?Theme.Brush(Theme.Glass?"Selection":"Panel"):Brushes.Transparent};
             if(tabs.Orientation==Orientation.Horizontal){box.Width=Theme.Fluent?174:Math.Clamp((ActualWidth-45)/Documents.Count,130,235);}
             tabBodies[d]=box;
             var row=new DockPanel{Margin=new Thickness(10,0,4,0)};
@@ -218,7 +237,12 @@ internal sealed partial class Workspace
             row.Children.Add(title);box.Child=row;
             box.MouseEnter+=(_,_)=>{if(!selected)box.Background=Theme.Brush("Hover");close.Opacity=1;};
             box.MouseLeave+=(_,_)=>{if(!selected){box.Background=Brushes.Transparent;close.Opacity=0;}};
-            box.ContextMenu=TabMenu(d);
+            box.ContextMenu=new ContextMenu();
+            box.ContextMenuOpening+=(_,e)=>{
+                e.Handled=true;
+                var menu=TabMenu(d);
+                menu.PlacementTarget=box;menu.Placement=PlacementMode.MousePoint;menu.IsOpen=true;
+            };
             TrackDrag(box,d);
             tabs.Children.Add(box);
             if(selected)box.Loaded+=(_,_)=>box.BringIntoView();
@@ -246,6 +270,21 @@ internal sealed partial class Workspace
         Entry(menu,"关闭",()=>CloseFile(d),"Ctrl+W");
         return menu;
     }
+    void QuickMenu(FrameworkElement anchor){
+        var menu=new ContextMenu{PlacementTarget=anchor,Placement=PlacementMode.Bottom,FontSize=14};
+        Entry(menu,"索引表",ToggleGallery,"Ctrl+Enter");
+        Entry(menu,slideTimer.IsEnabled?"暂停播放":"自动播放",()=>{if(slideTimer.IsEnabled)slideTimer.Stop();else slideTimer.Start();});
+        Entry(menu,"全屏",FullScreen,"F11");
+        if(!QuickEditing && CurrentFile?.View is ImageView){
+            Entry(menu,"向左旋转",()=>QuickAction(false));
+            Entry(menu,"向右旋转",()=>QuickAction(true));
+        }
+        if(CurrentFile?.View is not (ArchiveView or BookView or FailureView))
+            Entry(menu,QuickEditing?"结束编辑":CurrentFile?.View is MediaView?"修剪":"编辑与标记",QuickEdit);
+        if(CurrentFile?.View is ImageView or PdfView)Entry(menu,"识别文字",()=>_=RecognizeAsync(),"Ctrl+Shift+T");
+        Entry(menu,"共享",Share);
+        menu.IsOpen=true;
+    }
     void ShowMenu(FrameworkElement anchor){
         var menu=new ContextMenu{PlacementTarget=anchor,Placement=PlacementMode.Bottom,FontSize=14};
         Entry(menu,"打开文件…",()=>Pick(),"Ctrl+O");
@@ -260,6 +299,7 @@ internal sealed partial class Workspace
             Entry(menu,"复制路径",()=>Clipboard.SetText(d.Path));
             Entry(menu,"关闭文件",()=>CloseFile(d),"Ctrl+W");
         }
+        Entry(menu,"设置…",ShowSettings,"Ctrl+,");
         Entry(menu,"全屏",FullScreen,"F11");
         Entry(menu,"退出 ViewEverything",App.Quit);
         menu.IsOpen=true;
@@ -271,6 +311,8 @@ internal sealed partial class Workspace
         if(CurrentFile==null)return;
         var menu=new ContextMenu{Placement=PlacementMode.MousePoint};
         var path=CurrentFile.Path;
+        Entry(menu,CurrentFile.Dirty?"共享原文件…":"通过 Windows 共享…",()=>ShareFile(path));
+        menu.Items.Add(new Separator());
         Entry(menu,"复制文件",()=>{var list=new System.Collections.Specialized.StringCollection{path};Clipboard.SetFileDropList(list);});
         Entry(menu,"复制路径",()=>Clipboard.SetText(path));
         Entry(menu,"另存副本…",async()=>{var dest=Ui.Save(this,Path.GetFileName(path));if(dest!=null)try{await Ui.Write(dest,async output=>{await using var file=File.OpenRead(path);await file.CopyToAsync(output);});}catch(Exception ex){Ui.Error(ex);}});
@@ -281,9 +323,9 @@ internal sealed partial class Workspace
     {
         var grid=new Grid();
         var stack=new StackPanel{VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,0,0,40)};
-        var icon=Ui.Glyph("\uE8E5",52);icon.Foreground=Theme.Brush("Accent");icon.Margin=new Thickness(0,4,0,17);
+        var icon=Ui.Glyph("\uE8B7",50);icon.Foreground=Theme.Brush("Muted");icon.Margin=new Thickness(0,4,0,17);
         stack.Children.Add(icon);
-        var title=Ui.Label("拖入文件",28,FontWeights.SemiBold);title.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(title);
+        var title=Ui.Label("拖放文件到此处",23,FontWeights.SemiBold);title.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(title);
         var action=Ui.Action("打开文件",()=>Pick(),"Ctrl+O");
         action.Width=144;action.Height=42;action.Margin=new Thickness(0,22,0,0);action.FontWeight=FontWeights.SemiBold;
         action.SetResourceReference(StyleProperty,"Plain");action.Background=Theme.Brush("Accent");action.Foreground=Brushes.White;
@@ -296,13 +338,7 @@ internal sealed partial class Workspace
             });
             recent.Margin=new Thickness(0,8,0,0);recent.HorizontalAlignment=HorizontalAlignment.Center;stack.Children.Add(recent);
         }
-        if(Theme.Glass){
-
-            var group=Lens(new Border{Padding=new Thickness(52,37,52,37),Child=stack},40);
-            title.Foreground=Theme.Paint("#122B3B");icon.Foreground=Theme.Paint("#15354D");
-            stack.Margin=new Thickness(0);group.VerticalAlignment=VerticalAlignment.Center;group.HorizontalAlignment=HorizontalAlignment.Center;
-            shell.Children.Add(group);
-        }else grid.Children.Add(stack);
+        grid.Children.Add(stack);
         return grid;
     }
 }

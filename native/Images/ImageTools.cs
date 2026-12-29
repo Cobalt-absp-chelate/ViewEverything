@@ -34,6 +34,8 @@ public sealed partial class ImageView
         menu.Items.Add(new Separator());
         Append("移除背景…", RemoveBackground);
         Append("导出选区…", ExtractSelection, !canvas.Selection.IsEmpty);
+        if (tiffMode)
+            Append("导出当前页…", async () => await SaveImageAsync(true));
         if (document?.Pictures.Count > 1)
         {
             Append("导出所有帧预览图…", ExportContactSheet);

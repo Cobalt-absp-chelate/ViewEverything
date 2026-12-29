@@ -16,6 +16,7 @@ namespace ViewEverything.Native;
 internal sealed partial class Workspace
 {
     void HideSettings(){
+        recognition?.Cancel(); RecognizedText=null;
         if(settings!=null)overlay.Children.Remove(settings);
         settings=null;scene.Effect=null;gridVisible=false;
         lenses.RemoveAll(x=>!x.IsLoaded);
@@ -66,7 +67,7 @@ internal sealed partial class Workspace
         foreach(var (key,label) in new[]{("minimal","雾岚"),("liquid","液态玻璃"),("windows","Windows")}){
             var layout=new StackPanel();
             var sample=new Grid{Height=73,Background=Theme.Paint(key=="windows"?"#E3EAF4":key=="liquid"?"#86C3DA":"#D9E4DE"),ClipToBounds=true};
-            if(key=="liquid")sample.Children.Add(new Tide());
+            if(key=="liquid")sample.Background=Theme.Paint("#EBEFF2");
             sample.Children.Add(new Border{Margin=key switch{"minimal"=>new Thickness(41,8,8,8),"liquid"=>new Thickness(7,25,7,6),_=>new Thickness(5,19,5,4)},Background=Theme.Paint(key=="liquid"?"#99FFFFFF":"#FAFFFFFF"),CornerRadius=new CornerRadius(key=="liquid"?8:3)});
             sample.Children.Add(new Border{Background=Theme.Paint("#EAFFFFFF"),Width=key=="minimal"?22:49,Height=key=="minimal"?55:11,Margin=new Thickness(8,6,0,0),HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top,CornerRadius=new CornerRadius(key=="liquid"?6:2)});
             layout.Children.Add(sample);

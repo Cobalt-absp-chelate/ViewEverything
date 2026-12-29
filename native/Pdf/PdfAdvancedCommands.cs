@@ -99,7 +99,7 @@ public sealed partial class PdfView
             _lastQuery = "";
             _searchResults.Clear();
             _searchInProgress = false;
-            _surface.ClearSelection();
+            ActiveSurface?.ClearSelection();
             RebuildThumbnails();
             RefreshBookmarks();
             _ = Task.Run(document.Dispose);
@@ -121,17 +121,46 @@ public sealed partial class PdfView
     {
         if (_document is not { } document) return;
         var menu = new ContextMenu();
-        AddMenu(menu, "撤销 PDF 编辑", () => _ = ReplayPdfAsync(true), _undo.Count > 0, "Ctrl+Z");
-        AddMenu(menu, "重做 PDF 编辑", () => _ = ReplayPdfAsync(false), _redo.Count > 0, "Ctrl+Y");
+        AddMenu(menu, "上一页", () => Go(_page - 1), _page > 0, icon: PdfGlyphs.Left);
+        AddMenu(menu, "下一页", () => Go(_page + 1), _page + 1 < _pageTotal, icon: PdfGlyphs.Right);
+        AddMenu(menu, _continuousMode ? "切换单页显示" : "切换连续显示", SwitchPageLayout, icon: PdfGlyphs.Pages);
+        AddMenu(menu, "全屏演示", () => _ = PresentAsync(), icon: PdfGlyphs.Fullscreen);
+        if (_preview)
+        {
+            OpenMenu(_fileMenu, menu);
+            return;
+        }
+
+        if (_compactToolbar)
+        {
+            menu.Items.Add(new Separator());
+            if (_saveCommands.Visibility != Visibility.Visible)
+            {
+                AddMenu(menu, "打印", () => _ = PrintAsync(), document.CanPrint, "Ctrl+P", PdfGlyphs.Print);
+                AddMenu(menu, "另存为 PDF", () => _ = SaveAsAsync(), keys: "Ctrl+S", icon: PdfGlyphs.Save);
+            }
+            if (_secondaryCommands.Visibility != Visibility.Visible)
+            {
+                AddMenu(menu, "复制选中文字", CopySelection, document.CanCopy && ActiveSurface?.Selection.HasValue == true, "Ctrl+C", PdfGlyphs.Copy);
+                var drawing = new MenuItem { Header = "标注工具", Icon = CommandIcon(PdfGlyphs.Pen) };
+                AddMarkupItems(drawing);
+                menu.Items.Add(drawing);
+                var pages = new MenuItem { Header = "页面编辑", Icon = CommandIcon(PdfGlyphs.Pages), IsEnabled = document.CanEditPages };
+                AddPageItems(pages);
+                menu.Items.Add(pages);
+            }
+        }
         menu.Items.Add(new Separator());
-        AddMenu(menu, "添加此页书签…", () => _ = AddUserBookmarkAsync(), document.CanAnnotate);
-        AddMenu(menu, "移除此页书签", () => _ = RemoveUserBookmarkAsync(), document.CanAnnotate);
+        AddMenu(menu, "撤销 PDF 编辑", () => _ = ReplayPdfAsync(true), _undo.Count > 0, "Ctrl+Z", PdfGlyphs.Undo);
+        AddMenu(menu, "重做 PDF 编辑", () => _ = ReplayPdfAsync(false), _redo.Count > 0, "Ctrl+Y", PdfGlyphs.Redo);
         menu.Items.Add(new Separator());
-        AddMenu(menu, "导出当前页为 PNG…", () => _ = ExportImageAsync(), document.CanCopy);
-        AddMenu(menu, "导出当前页文字…", () => _ = ExportPageTextAsync(), document.CanCopy);
-        AddMenu(menu, "导出加密 PDF 副本…", () => _ = RewriteAsync(true), document.CanRewrite);
-        AddMenu(menu, "尝试无损压缩…", () => _ = RewriteAsync(false), document.CanRewrite);
-        AddMenu(menu, "全屏演示", () => _ = PresentAsync());
+        AddMenu(menu, "添加此页书签…", () => _ = AddUserBookmarkAsync(), document.CanAnnotate, icon: PdfGlyphs.Bookmark);
+        AddMenu(menu, "移除此页书签", () => _ = RemoveUserBookmarkAsync(), document.CanAnnotate, icon: PdfGlyphs.Delete);
+        menu.Items.Add(new Separator());
+        AddMenu(menu, "导出当前页为 PNG…", () => _ = ExportImageAsync(), document.CanCopy, icon: PdfGlyphs.Image);
+        AddMenu(menu, "导出当前页文字…", () => _ = ExportPageTextAsync(), document.CanCopy, icon: PdfGlyphs.Text);
+        AddMenu(menu, "导出加密 PDF 副本…", () => _ = RewriteAsync(true), document.CanRewrite, icon: PdfGlyphs.Lock);
+        AddMenu(menu, "尝试无损压缩…", () => _ = RewriteAsync(false), document.CanRewrite, icon: PdfGlyphs.Compress);
         OpenMenu(_fileMenu, menu);
     }
 

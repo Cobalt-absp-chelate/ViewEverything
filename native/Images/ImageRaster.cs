@@ -440,6 +440,45 @@ internal static class ImageRaster
 
     internal static void Export(BitmapSource bitmap, string file, string extension, bool overwrite)
     {
+        WriteExport(file, overwrite, stream =>
+        {
+            if (extension is ".webp" or ".avif")
+            {
+                using var png = new MemoryStream();
+                Encode(new PngBitmapEncoder(), bitmap, png);
+                png.Position = 0;
+                using var image = new MagickImage(png, MagickFormat.Png);
+                image.Quality = 92;
+                image.Write(stream, extension == ".webp" ? MagickFormat.WebP : MagickFormat.Avif);
+            }
+            else
+            {
+                BitmapEncoder encoder = extension switch
+                {
+                    ".jpg" or ".jpeg" => new JpegBitmapEncoder { QualityLevel = 92 },
+                    ".tif" or ".tiff" => new TiffBitmapEncoder { Compression = TiffCompressOption.Zip },
+                    ".bmp" => new BmpBitmapEncoder(),
+                    ".gif" => new GifBitmapEncoder(),
+                    _ => new PngBitmapEncoder()
+                };
+                Encode(encoder, bitmap, stream);
+            }
+        });
+    }
+
+    internal static void ExportTiff(IReadOnlyList<BitmapSource> pages, string file, bool overwrite)
+    {
+        WriteExport(file, overwrite, stream =>
+        {
+            var encoder = new TiffBitmapEncoder { Compression = TiffCompressOption.Zip };
+            foreach (var page in pages)
+                encoder.Frames.Add(BitmapFrame.Create(page, null, null, null));
+            encoder.Save(stream);
+        });
+    }
+
+    private static void WriteExport(string file, bool overwrite, Action<Stream> write)
+    {
         string directory = Path.GetDirectoryName(file)!;
         string work = Path.Combine(directory, $".ViewEverything-{Guid.NewGuid():N}.tmp");
         bool written = false;
@@ -448,27 +487,7 @@ internal static class ImageRaster
             using (var stream = new FileStream(work, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 written = true;
-                if (extension is ".webp" or ".avif")
-                {
-                    using var png = new MemoryStream();
-                    Encode(new PngBitmapEncoder(), bitmap, png);
-                    png.Position = 0;
-                    using var image = new MagickImage(png, MagickFormat.Png);
-                    image.Quality = 92;
-                    image.Write(stream, extension == ".webp" ? MagickFormat.WebP : MagickFormat.Avif);
-                }
-                else
-                {
-                    BitmapEncoder encoder = extension switch
-                    {
-                        ".jpg" or ".jpeg" => new JpegBitmapEncoder { QualityLevel = 92 },
-                        ".tif" or ".tiff" => new TiffBitmapEncoder { Compression = TiffCompressOption.Zip },
-                        ".bmp" => new BmpBitmapEncoder(),
-                        ".gif" => new GifBitmapEncoder(),
-                        _ => new PngBitmapEncoder()
-                    };
-                    Encode(encoder, bitmap, stream);
-                }
+                write(stream);
             }
             File.Move(work, file, overwrite);
             written = false;

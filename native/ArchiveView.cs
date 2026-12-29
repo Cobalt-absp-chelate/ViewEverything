@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 namespace ViewEverything.Native;
 
-internal sealed class ArchiveView : DocumentView
+internal sealed class ArchiveView : ToolbarDocument
 {
     readonly ListView list=new(){BorderThickness=new Thickness(0),Margin=new Thickness(12)};
     readonly TextBox search=new(){Width=220,ToolTip="筛选路径"};
@@ -20,7 +20,9 @@ internal sealed class ArchiveView : DocumentView
     string? revision;
     public ArchiveView(string path,bool preview):base(path,preview)
     {
-        Tools.Children.Add(Ui.Glyph("\uE721"));Tools.Children.Add(search);
+        var searchIcon=Ui.Glyph("\uE721");searchIcon.Margin=new Thickness(7,0,8,0);
+        Tools.Children.Add(searchIcon);Tools.Children.Add(search);Tools.Children.Add(Commands.Split());
+        summary.Margin=new Thickness(8,0,9,0);summary.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
         if(!preview)Tool("提取所选…",async()=>await SaveAsAsync());
         Tool("复制路径",()=>{if(list.SelectedItem is Archives.EntryRow item)Clipboard.SetText(item.path);});
         Tools.Children.Add(summary);

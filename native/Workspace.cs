@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -71,7 +72,8 @@ internal sealed partial class Workspace : Window
     TextBlock? heading;
     ScrollViewer? tabScroll;
     bool forced,closing,fullscreen,gridVisible;
-    Rect origin,destination,normal;
+    Drawing.Rectangle origin;
+    Rect normal;
     WindowState beforeFull;
     string[]? selectedFiles;
     string[]? directory;
@@ -89,7 +91,8 @@ internal sealed partial class Workspace : Window
         Title=quick?"快速预览":"ViewEverything";
         WindowStyle=WindowStyle.None;
         ResizeMode=ResizeMode.CanResize;
-        WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=0,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0),UseAeroCaptionButtons=false});
+        SourceInitialized+=(_,_)=>SetupFrame();
+        WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=0,ResizeBorderThickness=new Thickness(7),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0),UseAeroCaptionButtons=false});
         ShowInTaskbar=!quick;
         FontFamily=new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
         FontSize=14;
@@ -101,14 +104,25 @@ internal sealed partial class Workspace : Window
         Top=area.Top+(area.Height-Height)/2+App.Editors.Count%6*14;
         MinWidth=quick?90:580;MinHeight=quick?64:390;
         Content=root;
+        SizeChanged+=(_,e)=>{
+            if(e.WidthChanged){
+                ArrangeCommands();
+                if(IsQuick && !closing && !fullscreen && (e.PreviousSize.Width<655)!=(e.NewSize.Width<655))
+                    Dispatcher.BeginInvoke(DispatcherPriority.Loaded,RefreshQuickHeader);
+            }
+            if(settings!=null && settings.Child is FrameworkElement sheet){
+                sheet.MaxWidth=Math.Max(200,ActualWidth-32);
+                sheet.MaxHeight=Math.Max(150,ActualHeight-42);
+            }
+        };
         AllowDrop=true;
         PreviewDragOver+=OnDrag;
         PreviewDrop+=OnDrop;
         PreviewKeyDown+=Keys;
-        SourceInitialized+=(_,_)=>{var h=new WindowInteropHelper(this).Handle;int radius=2;DwmSetWindowAttribute(h,33,ref radius,4);};
+
         Closing+=OnClosing;
         Closed+=(_,_)=>{
-            idle.Stop();slideTimer.Stop();host.Child=null;
+            StopGeometry();ReleaseCommands();recognition?.Cancel();idle.Stop();slideTimer.Stop();host.Child=null;
             foreach(var d in Documents)d.Dispose();Documents.Clear();
         };
         slideTimer.Tick+=(_,_)=>Step(1);
@@ -125,16 +139,19 @@ internal sealed partial class Workspace : Window
     }
 
     internal Document? FindFile(string path)=>Documents.FirstOrDefault(f=>string.Equals(f.Path,path,StringComparison.OrdinalIgnoreCase));
-    internal void Add(string path)
+    internal void Add(string path) => Select(QueueFile(path));
+    internal Document QueueFile(string path)
     {
         var d=new Document(this,path);
         Documents.Add(d);
-        Select(d);
+        return d;
     }
     internal void Select(Document d)
     {
         if(!Documents.Contains(d))return;
+        if(settings!=null&&CurrentFile!=d)HideSettings();
         if(CurrentFile==d&&host.Child!=null){RefreshTabs();return;}
+        ReleaseCommands();
         var previous=CurrentFile;
         CurrentFile=d;
         host.Child=d.Activate();
@@ -143,7 +160,7 @@ internal sealed partial class Workspace : Window
             Theme.Reveal(host);
             TrimIdle();
         }
-        RefreshTabs();
+        else RefreshTabs();
     }
     void TrimIdle()
     {
@@ -177,12 +194,13 @@ internal sealed partial class Workspace : Window
         int index=Documents.IndexOf(d);if(index<0)return;
         Documents.RemoveAt(index);
         if(d==CurrentFile){
-            host.Child=null;CurrentFile=null;
+            ReleaseCommands();host.Child=null;CurrentFile=null;
             if(Documents.Count>0)Select(Documents[Math.Min(index,Documents.Count-1)]);
             else if(transfer){ForceClose();return;}
             else RefreshTheme(true);
         }
-        RefreshTabs();
+        else if(Documents.Count==1 && !Theme.Fluent && tabs?.Orientation==Orientation.Horizontal)RefreshTheme(true);
+        else RefreshTabs();
     }
     internal void MoveHere(Document d,int index=-1)
     {
@@ -226,13 +244,13 @@ internal sealed partial class Workspace : Window
     }
     void OnDrop(object sender,DragEventArgs e)
     {
-        if(IsQuick)return;
+        if(IsQuick||settings!=null)return;
         if(dragging is {} d&&e.Data.GetDataPresent(DragId)){
             int index=-1;
             foreach(var pair in tabBodies){
                 var p=e.GetPosition(pair.Value);
                 if(p.X<0||p.X>pair.Value.ActualWidth||p.Y<0||p.Y>pair.Value.ActualHeight)continue;
-                var after=VerticalTabs?p.Y>pair.Value.ActualHeight/2:p.X>pair.Value.ActualWidth/2;
+                var after=tabs?.Orientation==Orientation.Vertical?p.Y>pair.Value.ActualHeight/2:p.X>pair.Value.ActualWidth/2;
                 index=Documents.IndexOf(pair.Key)+(after?1:0);break;
             }
             e.Effects=DragDropEffects.Move;e.Handled=true;
@@ -267,33 +285,28 @@ internal sealed partial class Workspace : Window
         };
     }
 
-    internal void ShowQuick(string[] paths,Drawing.Rectangle source)
-    {
-        sequence++;closing=false;directory=null;
-        selectedFiles=paths.Length>1?paths:null;
-        var screen=Forms.Screen.FromRectangle(source).WorkingArea;
-        var handle=new WindowInteropHelper(this).EnsureHandle();
-        var scale=VisualTreeHelper.GetDpi(this);
-        var sx=scale.DpiScaleX;var sy=scale.DpiScaleY;
-        double w=Math.Min(970,screen.Width*.85/sx),h=Math.Min(710,screen.Height*.84/sy);
-        destination=new Rect((screen.Left+screen.Width*.5)/sx-w/2,(screen.Top+screen.Height*.5)/sy-h/2,w,h);
-        origin=new Rect((source.Left+source.Width*.5)/sx-56,(source.Top+source.Height*.5)/sy-40,112,80);
-        ShowOne(paths[0]);Raise();
-        ZoomWindow(false);
-    }
-    void QuickEdit()
+    internal void ShowQuick(string[] paths,Drawing.Rectangle source)=>ShowPreviewWindow(paths,source);
+    internal void QuickEdit()=>QuickAction(null);
+    internal void QuickAction(bool? rotateRight)
     {
         if(CurrentFile is not {} doc || !IsQuick || !Confirm(doc))return;
         slideTimer.Stop();
+        sequence++;
         QuickEditing=!QuickEditing;
-        host.Child=null;doc.Dispose();
-        host.Child=doc.Activate();RefreshTheme(true);
+        ReleaseCommands();host.Child=null;doc.Dispose();
+        host.Child=doc.Activate();
+        if(QuickEditing){
+            if(doc.View is ImageView image)image.StartQuickAction(rotateRight);
+            if(doc.View is MediaView media)media.BeginTrimming();
+        }
+        RefreshTheme(true);
     }
     void Promote()
     {
         if(CurrentFile is not {} doc)return;
         if(QuickEditing){
             var editor=App.ActiveEditor??App.NewWindow();
+            if(editor.FindFile(doc.Path)!=null)editor=App.NewWindow();
             editor.MoveHere(doc);
         }else App.Open([doc.Path]);
     }
@@ -302,9 +315,13 @@ internal sealed partial class Workspace : Window
         if(!File.Exists(path))return;
         if(CurrentFile is {} old&&!Confirm(old)){slideTimer.Stop();return;}
         QuickEditing=false;
+        ReleaseCommands();
+        latestSize=null;userSized=false;
         host.Child=null;CurrentFile=null;
         foreach(var d in Documents)d.Dispose();
         Documents.Clear();Add(path);
+        if(IsVisible&&!fullscreen&&WindowState==WindowState.Normal)
+            AnimateBounds(DesiredFrame(activeReader?.NaturalPageSize??GuessPage(path)),175);
     }
     internal void Step(int direction)
     {
@@ -333,26 +350,14 @@ internal sealed partial class Workspace : Window
         if(!CanClose())return;
         closing=true;sequence++;slideTimer.Stop();
         if(fullscreen)FullScreen();
-        destination=new Rect(Left,Top,ActualWidth,ActualHeight);
-        ZoomWindow(true);
-    }
-    void ZoomWindow(bool reverse)
-    {
-        var from=reverse?destination:origin;var to=reverse?origin:destination;
-        var time=TimeSpan.FromMilliseconds(Theme.Motion?(reverse?145:Theme.Glass?260:190):0);
-        var ease=new CubicEase{EasingMode=reverse?EasingMode.EaseIn:EasingMode.EaseOut};
-        void Move(DependencyProperty dp,double a,double b){
-            SetCurrentValue(dp,b);
-            BeginAnimation(dp,new DoubleAnimation(a,b,time){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
-        }
-        Move(LeftProperty,from.X,to.X);Move(TopProperty,from.Y,to.Y);Move(WidthProperty,from.Width,to.Width);Move(HeightProperty,from.Height,to.Height);
-        var fade=new DoubleAnimation(reverse?1:.1,reverse?0:1,time){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
-        if(reverse)fade.Completed+=(_,_)=>{if(closing&&IsVisible)ForceClose();};
-        BeginAnimation(OpacityProperty,fade);
+        if(WindowState!=WindowState.Normal)WindowState=WindowState.Normal;
+        MinWidth=90;MinHeight=64;
+        AnimateBounds(origin,140);
     }
     internal void ToggleMediaFullscreen()=>FullScreen();
     void FullScreen()
     {
+        StopGeometry();
         if(!fullscreen){
             beforeFull=WindowState;WindowState=WindowState.Normal;
             normal=new Rect(Left,Top,Width,Height);
@@ -382,10 +387,16 @@ internal sealed partial class Workspace : Window
             e.Handled=true;return;
         }
         if(settings!=null)return;
+        if(Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.Enter && CurrentFile!=null){
+            ToggleGallery();e.Handled=true;return;
+        }
+        if(Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)&&e.Key==Key.T && CurrentFile?.View is ImageView or PdfView){
+            _=RecognizeAsync();e.Handled=true;return;
+        }
         if(e.Key==Key.F11){FullScreen();e.Handled=true;return;}
         if(IsQuick){
             if(e.Key is Key.Left or Key.Right&&!QuickEditing&&Keyboard.FocusedElement is not TextBox {IsReadOnly:false}){Step(e.Key==Key.Left?-1:1);e.Handled=true;}
-            if(e.Key==Key.Enter&&CurrentFile!=null&&!QuickEditing){Promote();e.Handled=true;}
+            if(e.Key==Key.Enter&&CurrentFile!=null&&!QuickEditing&&Keyboard.FocusedElement is not TextBoxBase){Promote();e.Handled=true;}
             return;
         }
         if(!Keyboard.Modifiers.HasFlag(ModifierKeys.Control))return;

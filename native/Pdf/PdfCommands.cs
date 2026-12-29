@@ -28,13 +28,13 @@ public sealed partial class PdfView
         {
             menu.Items.Clear();
             if (_document is not { } document) return;
-            AddMenu(menu, "复制选中文字", CopySelection, document.CanCopy && _surface.Selection.HasValue, "Ctrl+C");
-            AddMenu(menu, "选择本页全部文字", _surface.SelectAll, document.CanCopy, "Ctrl+A");
+            AddMenu(menu, "复制选中文字", CopySelection, document.CanCopy && ActiveSurface?.Selection.HasValue == true, "Ctrl+C");
+            AddMenu(menu, "选择本页全部文字", () => ActiveSurface?.SelectAll(), document.CanCopy, "Ctrl+A");
             if (_preview) return;
             menu.Items.Add(new Separator());
-            AddMenu(menu, "高亮选中文字", () => MarkSelection(PdfTool.Highlight), document.CanAnnotate && _surface.Selection.HasValue);
-            AddMenu(menu, "为选中文字加下划线", () => MarkSelection(PdfTool.Underline), document.CanAnnotate && _surface.Selection.HasValue);
-            AddMenu(menu, "为选中文字加删除线", () => MarkSelection(PdfTool.Strikeout), document.CanAnnotate && _surface.Selection.HasValue);
+            AddMenu(menu, "高亮选中文字", () => MarkSelection(PdfTool.Highlight), document.CanAnnotate && ActiveSurface?.Selection.HasValue == true);
+            AddMenu(menu, "为选中文字加下划线", () => MarkSelection(PdfTool.Underline), document.CanAnnotate && ActiveSurface?.Selection.HasValue == true);
+            AddMenu(menu, "为选中文字加删除线", () => MarkSelection(PdfTool.Strikeout), document.CanAnnotate && ActiveSurface?.Selection.HasValue == true);
         };
         return menu;
     }
@@ -42,7 +42,7 @@ public sealed partial class PdfView
     private void CopySelection()
     {
         if (_document?.CanCopy != true) return;
-        string text = _surface.SelectedText();
+        string text = ActiveSurface?.SelectedText() ?? "";
         if (text.Length == 0) return;
         try
         {
@@ -60,7 +60,8 @@ public sealed partial class PdfView
         _lastQuery = query;
         _searchResults.Clear();
         _activeHit = null;
-        _surface.Find(null);
+        _searchRevealPending = false;
+        ShowActiveHit();
         _searchInProgress = false;
         _searchStatus = "";
         if (query.Length == 0) { Status(""); return; }
@@ -119,11 +120,17 @@ public sealed partial class PdfView
     private void JumpToMatch(PdfHit match)
     {
         _activeHit = match;
+        _searchRevealPending = true;
         Go(match.Page, true);
     }
 
     private void ShowActiveHit()
     {
+        if (_continuousMode)
+        {
+            foreach (var (page, visible) in _visiblePdfPages) ApplyContinuousSearchHit(page, visible.Surface);
+            return;
+        }
         if (_activeHit is not { } hit || hit.Page != _displayedPage)
         {
             _surface.Find(null);
@@ -140,47 +147,51 @@ public sealed partial class PdfView
 
     private void ShowMarkupMenu()
     {
-        if (_document is not { } document) return;
         var menu = new ContextMenu();
-        AddMenu(menu, "文字选择", () => SetTool(PdfTool.Select));
-        AddMenu(menu, "抓手平移", () => SetTool(PdfTool.Pan));
-        menu.Items.Add(new Separator());
-        AddMenu(menu, "填写 PDF 表单", () => SetTool(PdfTool.Form), document.CanFill && _snapshot?.Fields.Length > 0);
-        AddMenu(menu, "放置输入文字…", StartTypedMark, document.CanAnnotate);
-        AddMenu(menu, "绘制手写签名…", StartSignature, document.CanAnnotate);
-        menu.Items.Add(new Separator());
-        AddMenu(menu, "荧光高亮", () => SetOrMark(PdfTool.Highlight), document.CanAnnotate);
-        AddMenu(menu, "下划线", () => SetOrMark(PdfTool.Underline), document.CanAnnotate);
-        AddMenu(menu, "删除线", () => SetOrMark(PdfTool.Strikeout), document.CanAnnotate);
-        AddMenu(menu, "手绘", () => SetTool(PdfTool.Draw), document.CanAnnotate);
-        AddMenu(menu, "便签批注", () => SetTool(PdfTool.Note), document.CanAnnotate);
-        AddMenu(menu, "裁剪页面", () => SetTool(PdfTool.Crop), document.CanEditPages);
+        AddMarkupItems(menu);
         OpenMenu(_markup, menu);
+    }
+
+    private void AddMarkupItems(ItemsControl menu)
+    {
+        if (_document is not { } document) return;
+        AddMenu(menu, "文字选择", () => SetTool(PdfTool.Select), icon: PdfGlyphs.Text);
+        AddMenu(menu, "抓手平移", () => SetTool(PdfTool.Pan), icon: PdfGlyphs.Hand);
+        menu.Items.Add(new Separator());
+        AddMenu(menu, "填写 PDF 表单", () => SetTool(PdfTool.Form), document.CanFill && _snapshot?.Fields.Length > 0, icon: PdfGlyphs.Form);
+        AddMenu(menu, "放置输入文字…", StartTypedMark, document.CanAnnotate, icon: PdfGlyphs.Text);
+        AddMenu(menu, "绘制手写签名…", StartSignature, document.CanAnnotate, icon: PdfGlyphs.Ink);
+        menu.Items.Add(new Separator());
+        AddMenu(menu, "荧光高亮", () => SetOrMark(PdfTool.Highlight), document.CanAnnotate, icon: PdfGlyphs.Highlight);
+        AddMenu(menu, "下划线", () => SetOrMark(PdfTool.Underline), document.CanAnnotate, icon: PdfGlyphs.Underline);
+        AddMenu(menu, "删除线", () => SetOrMark(PdfTool.Strikeout), document.CanAnnotate, icon: PdfGlyphs.Strikeout);
+        AddMenu(menu, "手绘", () => SetTool(PdfTool.Draw), document.CanAnnotate, icon: PdfGlyphs.Pen);
+        AddMenu(menu, "便签批注", () => SetTool(PdfTool.Note), document.CanAnnotate, icon: PdfGlyphs.Note);
+        AddMenu(menu, "裁剪页面", () => SetTool(PdfTool.Crop), document.CanEditPages, icon: PdfGlyphs.Crop);
     }
 
     private void SetOrMark(PdfTool tool)
     {
-        if (_surface.Selection.HasValue) MarkSelection(tool);
+        if (ActiveSurface?.Selection.HasValue == true) MarkSelection(tool);
         else SetTool(tool);
     }
 
     private void SetTool(PdfTool tool)
     {
-        _surface.Tool = tool;
+        _readerTool = _surface.Tool = tool;
         _surface.ClearSelection();
-        if (!_preview) _markup.Content = tool switch
+        foreach (var page in _visiblePdfPages.Values)
         {
-            PdfTool.Highlight => "高亮 ⌄",
-            PdfTool.Underline => "下划线 ⌄",
-            PdfTool.Strikeout => "删除线 ⌄",
-            PdfTool.Draw => "手绘 ⌄",
-            PdfTool.Note => "批注 ⌄",
-            PdfTool.Pan => "抓手 ⌄",
-            PdfTool.Crop => "裁剪 ⌄",
-            PdfTool.Form => "填写 ⌄",
-            PdfTool.Place => "放置 ⌄",
-            _ => "标注 ⌄"
-        };
+            page.Surface.Tool = tool;
+            page.Surface.ClearSelection();
+        }
+        if (!_preview) _markup.Content = CommandIcon(tool switch
+        {
+            PdfTool.Highlight => PdfGlyphs.Highlight, PdfTool.Underline => PdfGlyphs.Underline,
+            PdfTool.Strikeout => PdfGlyphs.Strikeout, PdfTool.Note => PdfGlyphs.Note, PdfTool.Pan => PdfGlyphs.Hand,
+            PdfTool.Crop => PdfGlyphs.Crop, PdfTool.Form => PdfGlyphs.Form, PdfTool.Place => PdfGlyphs.Text,
+            _ => PdfGlyphs.Pen
+        });
         Status(tool switch
         {
             PdfTool.Highlight or PdfTool.Underline or PdfTool.Strikeout => "拖动选择要标注的文字",
@@ -196,7 +207,7 @@ public sealed partial class PdfView
 
     private void MarkSelection(PdfTool type)
     {
-        if (_surface.Selection is { } range) Mark(range.Start, range.Length, type);
+        if (ActiveSurface?.Selection is { } range) Mark(range.Start, range.Length, type);
     }
 
     private void Mark(int start, int length, PdfTool type)
@@ -258,21 +269,26 @@ public sealed partial class PdfView
 
     private void ShowPageMenu()
     {
-        if (_document is not { CanEditPages: true } document) return;
         var menu = new ContextMenu();
-        AddMenu(menu, "顺时针旋转", () => _ = MutateAsync(doc => doc.Rotate(_page, 1), _page, "已旋转页面", true));
-        AddMenu(menu, "逆时针旋转", () => _ = MutateAsync(doc => doc.Rotate(_page, -1), _page, "已旋转页面", true));
-        menu.Items.Add(new Separator());
-        AddMenu(menu, "向前移动一页", () => _ = MutateAsync(doc => doc.Move(_page, _page - 1), _page - 1, "已移动页面", true), _page > 0);
-        AddMenu(menu, "向后移动一页", () => _ = MutateAsync(doc => doc.Move(_page, _page + 1), _page + 1, "已移动页面", true), _page + 1 < _pageTotal);
-        AddMenu(menu, "在当前页后插入 PDF…", () => _ = InsertAsync());
-        AddMenu(menu, "删除当前页", ConfirmRemove, _pageTotal > 1);
-        AddMenu(menu, "裁剪当前页", () => SetTool(PdfTool.Crop));
-        menu.Items.Add(new Separator());
-        AddMenu(menu, "将当前页另存为…", () => _ = ExtractAsync([_page]), document.CanCopy);
-        AddMenu(menu, "提取页码范围…", SplitRange, document.CanCopy);
-        AddMenu(menu, "导出当前页为 PNG…", () => _ = ExportImageAsync(), document.CanCopy);
+        AddPageItems(menu);
         OpenMenu(_pages, menu);
+    }
+
+    private void AddPageItems(ItemsControl menu)
+    {
+        if (_document is not { CanEditPages: true } document) return;
+        AddMenu(menu, "顺时针旋转", () => _ = MutateAsync(doc => doc.Rotate(_page, 1), _page, "已旋转页面", true), icon: PdfGlyphs.Rotate);
+        AddMenu(menu, "逆时针旋转", () => _ = MutateAsync(doc => doc.Rotate(_page, -1), _page, "已旋转页面", true), icon: PdfGlyphs.Rotate);
+        menu.Items.Add(new Separator());
+        AddMenu(menu, "向前移动一页", () => _ = MutateAsync(doc => doc.Move(_page, _page - 1), _page - 1, "已移动页面", true), _page > 0, icon: PdfGlyphs.Up);
+        AddMenu(menu, "向后移动一页", () => _ = MutateAsync(doc => doc.Move(_page, _page + 1), _page + 1, "已移动页面", true), _page + 1 < _pageTotal, icon: PdfGlyphs.Down);
+        AddMenu(menu, "在当前页后插入 PDF…", () => _ = InsertAsync(), icon: PdfGlyphs.Add);
+        AddMenu(menu, "删除当前页", ConfirmRemove, _pageTotal > 1, icon: PdfGlyphs.Delete);
+        AddMenu(menu, "裁剪当前页", () => SetTool(PdfTool.Crop), icon: PdfGlyphs.Crop);
+        menu.Items.Add(new Separator());
+        AddMenu(menu, "将当前页另存为…", () => _ = ExtractAsync([_page]), document.CanCopy, icon: PdfGlyphs.Save);
+        AddMenu(menu, "提取页码范围…", SplitRange, document.CanCopy, icon: PdfGlyphs.Pages);
+        AddMenu(menu, "导出当前页为 PNG…", () => _ = ExportImageAsync(), document.CanCopy, icon: PdfGlyphs.Image);
     }
 
     private void ConfirmRemove()
@@ -360,7 +376,7 @@ public sealed partial class PdfView
             if (!wasDirty) DirtyChanged?.Invoke(this, EventArgs.Empty);
             _pageTotal = document.Count;
             _page = Math.Clamp(page, 0, _pageTotal - 1);
-            _surface.ClearSelection();
+            ActiveSurface?.ClearSelection();
             RebuildThumbnails();
             if (structural)
             {

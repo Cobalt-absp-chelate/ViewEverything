@@ -21,7 +21,7 @@ using MInline=Markdig.Syntax.Inlines.Inline;
 
 namespace ViewEverything.Native;
 
-internal sealed class TextView:DocumentView
+internal sealed class TextView:ToolbarDocument
 {
     internal readonly TextBox Editor=new(){AcceptsReturn=true,AcceptsTab=true,FontFamily=new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI"),FontSize=15,
         BorderThickness=new Thickness(0),VerticalContentAlignment=VerticalAlignment.Top,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
@@ -134,7 +134,7 @@ internal sealed class TextView:DocumentView
     {
         Tools.Children.Clear();
         if(markdown&&!Chunked)Tool(reading?(Preview?"源码":"编辑"):"预览",()=>{reading=!reading;ShowDocument();Toolbar();});
-        if(!doc&&!Preview)Tools.Children.Add(encoding);
+        if(!doc&&!Preview&&!reading)Tools.Children.Add(encoding);
         if(Chunked){
             Tool("上一段",()=>{part--;_=Load();}).IsEnabled=part>0;
             var jump=new TextBox{Text=(part+1).ToString(),Width=72,ToolTip="输入分段编号后按 Enter"};
@@ -147,10 +147,21 @@ internal sealed class TextView:DocumentView
         if(!Preview&&!Chunked&&ext==".json")Tool("格式化",()=>{
             try{using var d=JsonDocument.Parse(Editor.Text);Editor.SelectAll();Editor.SelectedText=JsonSerializer.Serialize(d.RootElement,new JsonSerializerOptions{WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping});Notice("");}catch(JsonException e){Notice(e.Message);}
         });
+        if(Tools.Children.Count>0)Tools.Children.Add(Commands.Split());
         Tool("查找",FindBox,"Ctrl+F");
         Tool("A−",()=>Zoom(-1));Tool("A+",()=>Zoom(1));
-        if(!Preview){Tool("打印",Print);if(!Chunked)Tool(doc?"导出文本":"另存为",async()=>await SaveAsAsync());}
-        info.Text=(doc?"Word 正文":isHex?"HEX":codec.WebName.ToUpperInvariant())+"   "+Ui.Size(size);info.Margin=new Thickness(12,0,0,0);info.SetResourceReference(ForegroundProperty,"Muted");Tools.Children.Add(info);
+        if(!Preview){Tools.Children.Add(Commands.Split());Tool("打印",Print);if(!Chunked)Tool(doc?"导出文本":"另存为",async()=>await SaveAsAsync());}
+        if(!reading&&!Preview){
+            info.Text=(doc?"Word 正文":isHex?"HEX":codec.WebName.ToUpperInvariant())+"   "+Ui.Size(size);
+            info.Margin=new Thickness(10,0,6,0);info.SetResourceReference(TextBlock.ForegroundProperty,"Muted");Tools.Children.Add(info);
+        }
+    }
+    double readerInset;
+    public override void SetTopInset(double dips){
+        readerInset=dips;
+        Editor.Padding=new Thickness(23,16+dips,23,16);
+        if(page.Document is {} doc)doc.PagePadding=new Thickness(42,22+dips,42,44);
+        search.Margin=new Thickness(14,2+dips,14,6);
     }
     void ShowDocument()
     {
@@ -160,6 +171,7 @@ internal sealed class TextView:DocumentView
             catch(Exception e){reading=false;Notice(e.Message);}
         }
         if(!reading)page.Document=null;
+        SetTopInset(readerInset);
         Editor.Visibility=reading?Visibility.Collapsed:Visibility.Visible;
         page.Visibility=reading?Visibility.Visible:Visibility.Collapsed;
         if(isHex)Editor.TextWrapping=TextWrapping.NoWrap;

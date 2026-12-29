@@ -19,13 +19,15 @@ using Microsoft.Win32;
 
 namespace ViewEverything.Native;
 
-public sealed partial class PdfView : UserControl, IDocumentView
+public sealed partial class PdfView : UserControl, IDocumentView, IReadingSurface
 {
     private readonly string _path;
     private readonly bool _preview;
     private readonly DockPanel _root = new();
-    private readonly WrapPanel _toolbar = new() { Margin = new Thickness(9, 4, 9, 4) };
+    private readonly StackPanel _toolbar = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 3, 7, 3) };
+    private readonly Border _commandBar = new() { ClipToBounds = true, MinHeight = 38 };
     private readonly TextBlock _status = new() { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _statusNotice = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(10,0,10,15), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1) };
     private readonly Grid _workspace = new();
     private readonly ColumnDefinition _sidebarColumn = new() { Width = new GridLength(180) };
     private readonly DockPanel _sidebar = new();
@@ -75,6 +77,8 @@ public sealed partial class PdfView : UserControl, IDocumentView
     private bool _disposed;
     private bool _busy;
     private bool _showSidebar;
+    private bool _sidebarRequested;
+    private double? _sidebarWidth;
     private bool _previewsChanging;
     private bool _started;
     private bool _presenting;
@@ -86,6 +90,38 @@ public sealed partial class PdfView : UserControl, IDocumentView
 
     public bool IsDirty => _revision != _savedRevision;
     public event EventHandler? DirtyChanged;
+    public event Action<Size>? PageSizeAvailable;
+    public Size? NaturalPageSize { get; private set; }
+    public FrameworkElement CommandBar => _commandBar;
+    private bool _externalCommandBar;
+    private double _requestedTopInset;
+
+    public void SetCommandBarHosted(bool hosted)
+    {
+        _externalCommandBar = hosted;
+        ApplyTopInset();
+        if (hosted)
+        {
+            _root.Children.Remove(_commandBar);
+            return;
+        }
+        if (_commandBar.Parent == null) _root.Children.Insert(0, _commandBar);
+    }
+
+    public void SetTopInset(double dips)
+    {
+        _requestedTopInset = double.IsFinite(dips) ? Math.Max(0, dips) : 0;
+        ApplyTopInset();
+    }
+
+    private void ApplyTopInset()
+    {
+        double inset = _externalCommandBar ? _requestedTopInset : 0;
+        _continuous.SetTopInset(inset);
+        _paper.Margin = new Thickness(22, 20 + inset, 22, 26);
+        _sidebar.Margin = new Thickness(0, inset, 0, 0);
+        _splitter.Margin = new Thickness(0, inset, 0, 0);
+    }
 
     public PdfView(string path, bool preview)
     {
@@ -98,14 +134,9 @@ public sealed partial class PdfView : UserControl, IDocumentView
         _pageCount.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         Focusable = true;
 
-        var toolBorder = new Border { Child = _toolbar, BorderThickness = new Thickness(0, 0, 0, 1) };
-        toolBorder.SetResourceReference(Border.BorderBrushProperty, "Line");
-        DockPanel.SetDock(toolBorder, Dock.Top);
-        _root.Children.Add(toolBorder);
-        var statusBorder = new Border { Child = _status, Padding = new Thickness(13, 4, 13, 4), BorderThickness = new Thickness(0, 1, 0, 0) };
-        statusBorder.SetResourceReference(Border.BorderBrushProperty, "Line");
-        DockPanel.SetDock(statusBorder, Dock.Bottom);
-        _root.Children.Add(statusBorder);
+        _commandBar.Child = _toolbar;
+        DockPanel.SetDock(_commandBar, Dock.Top);
+        _root.Children.Add(_commandBar);
         _root.Children.Add(_workspace);
 
         _workspace.ColumnDefinitions.Add(_sidebarColumn);
@@ -113,10 +144,12 @@ public sealed partial class PdfView : UserControl, IDocumentView
         _workspace.Children.Add(_sidebar);
         _workspace.Children.Add(_splitter);
         _splitter.SetResourceReference(BackgroundProperty, "Line");
+        _splitter.DragCompleted += (_, _) => _sidebarWidth = _sidebarColumn.ActualWidth;
         var reader = new Grid();
         reader.SetResourceReference(Panel.BackgroundProperty, "Canvas");
         Grid.SetColumn(reader, 1);
         _workspace.Children.Add(reader);
+        _workspace.SizeChanged += (_, _) => LayoutSidebar();
         reader.Children.Add(_scroll);
         _scroll.Content = _paper;
         _paper.Child = _surface;
@@ -128,22 +161,17 @@ public sealed partial class PdfView : UserControl, IDocumentView
         };
         _screenMessage.Child = _screenControls;
         reader.Children.Add(_screenMessage);
+        _statusNotice.Child = _status;
+        _statusNotice.SetResourceReference(Border.BackgroundProperty, "Panel");
+        _statusNotice.SetResourceReference(Border.BorderBrushProperty, "Line");
+        reader.Children.Add(_statusNotice);
         _matches.ItemsSource = _searchResults;
-        _surface.Scroller = _scroll;
-        _surface.Tool = PdfTool.Select;
-        _surface.MarkRequested = Mark;
-        _surface.DrawRequested = points => _ = MutateAsync(doc => doc.Draw(_page, points), _page, "已添加手绘标注", false);
-        _surface.NoteRequested = AddNote;
-        _surface.ExistingNoteRequested = EditNote;
-        _surface.FieldRequested = FillField;
-        _surface.PlaceRequested = PlaceMark;
-        _surface.CropRequested = rectangle => _ = MutateAsync(document => document.Crop(_page, rectangle), _page, "已裁剪页面", true);
-        _surface.SelectionChanged += UpdateControls;
-        _surface.ContextMenu = CreatePageMenu();
+        InitializeContinuousView();
+        ConfigureSurface(_surface);
 
         BuildToolbar();
         BuildSidebar();
-        ShowSidebar(_showSidebar);
+        LayoutSidebar();
         UpdateControls();
         ShowMessage("正在打开 PDF…");
         _resizeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(125) };
@@ -156,8 +184,11 @@ public sealed partial class PdfView : UserControl, IDocumentView
         };
         _scroll.PreviewMouseWheel += (_, e) =>
         {
-            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
-            Zoom(e.Delta > 0 ? 1.15 : 1 / 1.15);
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+                Zoom(e.Delta > 0 ? 1.15 : 1 / 1.15);
+            else if (_continuousMode && _document != null && !_busy)
+                ContinuousWheel(e.Delta, (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
+            else return;
             e.Handled = true;
         };
         PreviewKeyDown += HandleKeys;
@@ -184,24 +215,10 @@ public sealed partial class PdfView : UserControl, IDocumentView
         return button;
     }
 
-    private Button Tool(string label, Action click, string? tip = null, bool requiresDocument = true)
-    {
-        var item = Action(label, click, tip);
-        _toolbar.Children.Add(item);
-        if (requiresDocument) _documentControls.Add(item);
-        return item;
-    }
-
-    private void Separate()
-    {
-        var line = new Border { Width = 1, Height = 19, Margin = new Thickness(5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        line.SetResourceReference(Border.BackgroundProperty, "Line");
-        _toolbar.Children.Add(line);
-    }
-
-    private static void AddMenu(ContextMenu menu, string title, Action action, bool enabled = true, string? keys = null)
+    private static void AddMenu(ItemsControl menu, string title, Action action, bool enabled = true, string? keys = null, string? icon = null)
     {
         var item = new MenuItem { Header = title, IsEnabled = enabled, InputGestureText = keys ?? "" };
+        if (icon != null) item.Icon = CommandIcon(icon);
         item.Click += (_, _) => action();
         menu.Items.Add(item);
     }
@@ -214,60 +231,16 @@ public sealed partial class PdfView : UserControl, IDocumentView
         menu.IsOpen = true;
     }
 
-    private void BuildToolbar()
-    {
-        Tool("▤", () => ShowSidebar(!_showSidebar), "显示或隐藏侧栏", false);
-        _previous = Tool("‹", () => Go(_page - 1), "上一页");
-        _toolbar.Children.Add(_pageEntry);
-        _toolbar.Children.Add(_pageCount);
-        _documentControls.Add(_pageEntry);
-        _pageEntry.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter) return;
-            CommitPageEntry();
-            _surface.Focus();
-            e.Handled = true;
-        };
-        _pageEntry.LostKeyboardFocus += (_, _) => RefreshPageLabel();
-        _pageEntry.GotKeyboardFocus += (_, _) => { _pageEntry.Text = (_page + 1).ToString(CultureInfo.InvariantCulture); _pageEntry.SelectAll(); };
-        _next = Tool("›", () => Go(_page + 1), "下一页");
-        Separate();
-        Tool("−", () => Zoom(1 / 1.2), "缩小");
-        _scaleButton = Tool("整页", ShowScaleMenu, "页面缩放");
-        Tool("+", () => Zoom(1.2), "放大");
-        Separate();
-        _query.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter) return;
-            if (_query.Text.Trim() == _lastQuery) FindNext((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
-            else StartSearch();
-            e.Handled = true;
-        };
-        _documentControls.Add(_query);
-        _toolbar.Children.Add(_query);
-        Tool("搜索", StartSearch, "搜索（Ctrl+F）");
-        if (!_preview)
-        {
-            Separate();
-            _copy = Tool("复制", CopySelection, "复制选中文字（Ctrl+C）");
-            _markup = Tool("标注 ⌄", ShowMarkupMenu, "高亮、笔迹与批注");
-            _pages = Tool("页面 ⌄", ShowPageMenu, "旋转、插入和提取页面");
-            _print = Tool("打印", () => _ = PrintAsync(), "打印（Ctrl+P）");
-            _save = Tool("另存为", () => _ = SaveAsAsync(), "另存为（Ctrl+S）");
-            _fileMenu = Tool("…", OpenFileMenu, "编辑历史、导出和演示");
-        }
-    }
-
     private void BuildSidebar()
     {
-        var switches = new WrapPanel { Margin = new Thickness(5, 6, 5, 6) };
-        switches.Children.Add(Action("页面", () => SidebarContent(_previews)));
-        switches.Children.Add(Action("目录", () =>
+        var switches = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 6, 5, 5) };
+        Command(switches, PdfGlyphs.Pages, "页面缩略图", () => SidebarContent(_previews), enabledBeforeOpen: true);
+        Command(switches, PdfGlyphs.Outline, "文档目录和书签", () =>
         {
             SidebarContent(_bookmarks);
             RefreshBookmarks();
-        }));
-        switches.Children.Add(Action("结果", () => SidebarContent(_matches)));
+        }, enabledBeforeOpen: true);
+        Command(switches, PdfGlyphs.Search, "搜索结果", () => SidebarContent(_matches), enabledBeforeOpen: true);
         DockPanel.SetDock(switches, Dock.Top);
         _sidebar.Children.Add(switches);
         _sidebar.Children.Add(_sideBody);
@@ -280,6 +253,7 @@ public sealed partial class PdfView : UserControl, IDocumentView
         _previews.SetValue(VirtualizingPanel.VirtualizationModeProperty, VirtualizationMode.Recycling);
         ScrollViewer.SetCanContentScroll(_previews, true);
         ScrollViewer.SetHorizontalScrollBarVisibility(_previews, ScrollBarVisibility.Disabled);
+        _previews.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         _previews.ItemTemplate = CreateThumbnailTemplate();
         _previews.SelectionChanged += (_, _) =>
         {
@@ -386,12 +360,32 @@ public sealed partial class PdfView : UserControl, IDocumentView
     private void ShowSidebar(bool show)
     {
         _showSidebar = show;
-        _sidebarColumn.Width = new GridLength(show ? 180 : 0);
-        _sidebar.Visibility = _splitter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        _sidebarRequested = show;
+        LayoutSidebar();
         if (_bookmarks.Visibility == Visibility.Visible) RefreshBookmarks();
     }
 
-    private void Status(string text) => _status.Text = text;
+    private void LayoutSidebar()
+    {
+        double available = _workspace.ActualWidth;
+        bool visible = _showSidebar && (_sidebarRequested || available < 1 || available >= 430);
+        double width = available < 1 ? 180 : Math.Clamp(_sidebarWidth ?? available * .27, 108, Math.Max(108, Math.Min(260, available * .42)));
+        _sidebarColumn.Width = new GridLength(visible ? width : 0);
+        _sidebar.Visibility = _splitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (_sidebarToggle != null) SetCommandLabel(_sidebarToggle, visible ? "隐藏侧栏" : "显示侧栏", "F4");
+    }
+
+    private void ToggleSidebar() => ShowSidebar(_sidebar.Visibility != Visibility.Visible);
+
+    private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(3.5) };
+
+    private void Status(string text)
+    {
+        _statusTimer.Stop();
+        _status.Text = text;
+        _statusNotice.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (text.Length > 0) _statusTimer.Start();
+    }
 
     private void ShowMessage(string message, bool password = false)
     {
@@ -417,13 +411,28 @@ public sealed partial class PdfView : UserControl, IDocumentView
         ShowMessage("正在打开 PDF…");
         try
         {
-            var document = await Task.Run(() => new PdfDocument(_path, password), _lifetime.Token);
+            var initial = await Task.Run(() =>
+            {
+                var opened = new PdfDocument(_path, password);
+                Size first = default;
+                try { first = opened.PageSize(0); }
+                catch (IOException) { }
+                return (Document: opened, First: first);
+            }, _lifetime.Token);
+            var document = initial.Document;
             if (_disposed) { await Task.Run(document.Dispose); return; }
             _document = document;
             _workingPassword = password;
             _pageTotal = document.Count;
             RebuildThumbnails();
-            Status(Path.GetFileName(_path));
+            if (initial.First.Width > 0 && initial.First.Height > 0)
+            {
+                _continuousEstimate = initial.First;
+                _pageSizes[0] = initial.First;
+                var natural = new Size(initial.First.Width * 96 / 72, initial.First.Height * 96 / 72);
+                NaturalPageSize = natural;
+                PageSizeAvailable?.Invoke(natural);
+            }
         }
         catch (PdfPasswordException)
         {
@@ -492,7 +501,7 @@ public sealed partial class PdfView : UserControl, IDocumentView
         _previous.IsEnabled = ready && _page > 0;
         _next.IsEnabled = ready && _page + 1 < _pageTotal;
         if (_preview) return;
-        _copy.IsEnabled = ready && _document?.CanCopy == true && _surface.Selection.HasValue;
+        _copy.IsEnabled = ready && _document?.CanCopy == true && ActiveSurface?.Selection.HasValue == true;
         _print.IsEnabled = ready && _document?.CanPrint == true;
         _markup.IsEnabled = ready && (_document?.CanAnnotate == true || _document?.CanFill == true || _document?.CanEditPages == true);
         _pages.IsEnabled = ready && _document?.CanEditPages == true;
@@ -515,17 +524,38 @@ public sealed partial class PdfView : UserControl, IDocumentView
     {
         if (_document == null || _busy || _pageTotal == 0) return;
         page = Math.Clamp(page, 0, _pageTotal - 1);
-        if (!keepSearch) _activeHit = null;
+        if (!keepSearch)
+        {
+            _activeHit = null;
+            _searchRevealPending = false;
+        }
         bool changed = _page != page;
         _page = page;
+        UpdatePageNavigation();
+        if (_continuousMode)
+        {
+            if (changed || !keepSearch)
+            {
+                StopContinuousWheel();
+                _continuousClickedPage = page;
+                _continuousJump = page;
+                _continuousCurrent = -1;
+                QueueContinuousRefresh();
+            }
+            ShowActiveHit();
+        }
+        else if (changed) RequestRender(true);
+        else if (_displayedPage == page) ShowActiveHit();
+    }
+
+    private void UpdatePageNavigation()
+    {
         RefreshPageLabel();
         _previewsChanging = true;
         _previews.SelectedIndex = _page;
         if (_previews.Visibility == Visibility.Visible) _previews.ScrollIntoView(_previews.SelectedItem);
         _previewsChanging = false;
         UpdateControls();
-        if (changed) RequestRender(true);
-        else if (_displayedPage == page) ShowActiveHit();
     }
 
     private void RebuildThumbnails()
@@ -535,6 +565,7 @@ public sealed partial class PdfView : UserControl, IDocumentView
         Cancel(ref _bookmarkJob);
         _thumbnailCache.Clear();
         _pageSizes.Clear();
+        InvalidateContinuousDocument();
         _previewsChanging = true;
         _previews.ItemsSource = Enumerable.Range(1, _pageTotal);
         _previews.SelectedIndex = _page;
@@ -554,8 +585,8 @@ public sealed partial class PdfView : UserControl, IDocumentView
 
     private Size ViewSize(Size points)
     {
-        double width = Math.Max(110, _scroll.ViewportWidth - 50);
-        double height = Math.Max(110, _scroll.ViewportHeight - 51);
+        double width = Math.Max(110, (_continuousMode ? _continuous.ViewportWidth : _scroll.ViewportWidth) - 50);
+        double height = Math.Max(110, (_continuousMode ? _continuous.ViewportHeight : _scroll.ViewportHeight) - 51);
         double factor = _fit switch
         {
             FitMode.Page => Math.Min(width / points.Width, height / points.Height),
@@ -570,6 +601,7 @@ public sealed partial class PdfView : UserControl, IDocumentView
     {
         if (_document == null || _disposed || _busy || _pageTotal == 0) return;
         Cancel(ref _renderJob);
+        if (_continuousMode) { RequestContinuous(newPage); return; }
         _renderJob = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         if (newPage)
         {
@@ -619,54 +651,57 @@ public sealed partial class PdfView : UserControl, IDocumentView
     private void ShowScaleMenu()
     {
         var menu = new ContextMenu();
-        AddMenu(menu, "适合整页", () => Fit(FitMode.Page));
-        AddMenu(menu, "适合宽度", () => Fit(FitMode.Width));
-        AddMenu(menu, "实际大小", () => Fit(FitMode.Actual));
+        ShowScaleMenuItems(menu);
+        OpenMenu(_scaleButton, menu);
+    }
+
+    private void ShowScaleMenuItems(ItemsControl menu)
+    {
+        AddMenu(menu, "适合整页", () => Fit(FitMode.Page), keys: "Ctrl+0", icon: PdfGlyphs.Fit);
+        AddMenu(menu, "适合宽度", () => Fit(FitMode.Width), icon: PdfGlyphs.Width);
+        AddMenu(menu, "实际大小", () => Fit(FitMode.Actual), icon: PdfGlyphs.Page);
+        AddMenu(menu, _continuousMode ? "切换单页显示" : "切换连续显示", SwitchPageLayout, icon: PdfGlyphs.Pages);
         foreach (int value in new[] { 50, 75, 100, 125, 150, 200, 300 })
             AddMenu(menu, $"{value}%", () => Fit(FitMode.Actual, value / 100d));
-        OpenMenu(_scaleButton, menu);
     }
 
     private void Fit(FitMode mode, double scale = 1)
     {
+        if (_continuousMode) StopContinuousWheel();
         _fit = mode;
         _zoom = scale;
-        _scaleButton.Content = mode == FitMode.Page ? "整页" : mode == FitMode.Width ? "宽度" : $"{scale:P0}";
+        _scaleButton.Content = mode == FitMode.Actual ? $"{scale:P0}" :
+            CommandIcon(mode == FitMode.Page ? PdfGlyphs.Fit : PdfGlyphs.Width);
         RequestRender();
     }
 
     private void Zoom(double ratio)
     {
-        if (_snapshot == null || _busy) return;
-        var current = ViewSize(_snapshot.Points);
-        double absolute = current.Width / _snapshot.Points.Width / (96d / 72);
+        if (_document == null || _busy) return;
+        Size points = _snapshot?.Points ?? _pageSizes.GetValueOrDefault(_page, _continuousEstimate);
+        var current = ViewSize(points);
+        double absolute = current.Width / points.Width / (96d / 72);
         Fit(FitMode.Actual, Math.Clamp(absolute * ratio, .15, 8));
     }
 
     private void HandleKeys(object sender, KeyEventArgs e)
     {
         if (_document == null) return;
-        bool control = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        bool typing = e.OriginalSource is TextBox or PasswordBox;
-        if (control)
+        bool typing = Keyboard.FocusedElement is TextBox or PasswordBox;
+        if (HandleToolbarKey(e, typing)) { e.Handled = true; return; }
+        if (typing) return;
+        if (_continuousMode && e.Key is Key.PageUp or Key.PageDown or Key.Up or Key.Down)
         {
+            _continuousClickedPage = null;
+            StopContinuousWheel();
             switch (e.Key)
             {
-                case Key.F: _query.Focus(); _query.SelectAll(); break;
-                case Key.A when !typing && _document.CanCopy: _surface.SelectAll(); break;
-                case Key.C when !typing: CopySelection(); break;
-                case Key.OemPlus or Key.Add: Zoom(1.2); break;
-                case Key.OemMinus or Key.Subtract: Zoom(1 / 1.2); break;
-                case Key.D0 or Key.NumPad0: Fit(FitMode.Page); break;
-                case Key.P when !_preview: _ = PrintAsync(); break;
-                case Key.S when !_preview: _ = SaveAsAsync(); break;
-                case Key.Z when !_preview && !typing: _ = ReplayPdfAsync(true); break;
-                case Key.Y when !_preview && !typing: _ = ReplayPdfAsync(false); break;
-                default: return;
+                case Key.PageDown: _continuous.PageDown(); break;
+                case Key.PageUp: _continuous.PageUp(); break;
+                case Key.Down: _continuous.LineDown(); break;
+                case Key.Up: _continuous.LineUp(); break;
             }
         }
-        else if (e.Key == Key.F3) FindNext((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
-        else if (typing || _preview) return;
         else
         {
             switch (e.Key)
@@ -681,6 +716,32 @@ public sealed partial class PdfView : UserControl, IDocumentView
         e.Handled = true;
     }
 
+    private bool HandleToolbarKey(KeyEventArgs e, bool typing)
+    {
+        if (_document == null) return false;
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            switch (e.Key)
+            {
+                case Key.F: ShowSearch(); break;
+                case Key.A when !typing && _document.CanCopy: ActiveSurface?.SelectAll(); break;
+                case Key.C when !typing: CopySelection(); break;
+                case Key.OemPlus or Key.Add: Zoom(1.2); break;
+                case Key.OemMinus or Key.Subtract: Zoom(1 / 1.2); break;
+                case Key.D0 or Key.NumPad0: Fit(FitMode.Page); break;
+                case Key.P when !_preview: _ = PrintAsync(); break;
+                case Key.S when !_preview: _ = SaveAsAsync(); break;
+                case Key.Z when !_preview && !typing: _ = ReplayPdfAsync(true); break;
+                case Key.Y when !_preview && !typing: _ = ReplayPdfAsync(false); break;
+                default: return false;
+            }
+        }
+        else if (e.Key == Key.F3) FindNext((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
+        else if (e.Key == Key.F4) ToggleSidebar();
+        else return false;
+        return true;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -689,7 +750,11 @@ public sealed partial class PdfView : UserControl, IDocumentView
         Cancel(ref _renderJob);
         Cancel(ref _searchJob);
         Cancel(ref _thumbnailJob);
+        Cancel(ref _bookmarkJob);
+        CloseContinuousView();
         _resizeTimer.Stop();
+        _statusTimer.Stop();
+        _searchPopup.IsOpen = false;
         if (_document is { } document) _ = Task.Run(document.Dispose);
         _document = null;
         _workingPassword = null;

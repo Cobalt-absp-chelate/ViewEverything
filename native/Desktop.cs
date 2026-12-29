@@ -15,7 +15,7 @@ using Drawing=System.Drawing;
 
 namespace ViewEverything.Native;
 
-internal record Preferences(string theme="minimal",int transparency=65,string shortcut="Space",bool enabled=true,
+internal record Preferences(string theme="liquid",int transparency=65,string shortcut="Space",bool enabled=true,
     bool separate=false,bool motion=true,bool remember=true,bool compact=false,bool sidebar=true,double fontSize=16);
 
 internal sealed class Desktop : Application
@@ -25,7 +25,11 @@ internal sealed class Desktop : Application
         Environment.GetEnvironmentVariable("VE_NATIVE_TEST")??
 #endif
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ViewEverything");
-    static readonly string Pipe="ViewEverything-"+Process.GetCurrentProcess().SessionId;
+    static readonly string Pipe="ViewEverything.Native-"+Process.GetCurrentProcess().SessionId
+#if DEBUG
+        + (Environment.GetEnvironmentVariable("VE_NATIVE_TEST") != null ? ".Tests" : ".Debug")
+#endif
+        ;
     static readonly string Config=Path.Combine(Home,"settings.json");
     static readonly string RecentFile=Path.Combine(Home,"recent.json");
     internal static Desktop Instance=>(Desktop)Current;
@@ -68,7 +72,10 @@ internal sealed class Desktop : Application
         } catch(Exception e) when(e is IOException or JsonException){ }
         if(background&&!Settings.enabled){Shutdown();return;}
         Theme.Apply(Settings);
-        peek=new Peek(Preview,()=>Quick?.Dismiss(),()=>Quick?.IsVisible==true);
+#if DEBUG
+        if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
+#endif
+        peek=new Peek(Preview,()=>Quick?.Dismiss(),()=>Quick?.IsVisible==true, hwnd=>Quick?.IsPreviewTarget(hwnd)==true);
         peek.Configure(Settings.enabled?Settings.shortcut:"");
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 ViewEverything",null,(_,_)=>Open([]));
@@ -79,9 +86,6 @@ internal sealed class Desktop : Application
         tray=new Forms.NotifyIcon {Visible=true,Icon=Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="ViewEverything",ContextMenuStrip=menu};
         tray.DoubleClick+=(_,_)=>Open([]);
         _=Listen();
-#if DEBUG
-        if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
-#endif
         if(!background)Open(files);
     }
 
@@ -118,22 +122,27 @@ internal sealed class Desktop : Application
         var split=separate??Settings.separate;
         var current=target??ActiveEditor;
         if(files.Length==0){(current??NewWindow()).Raise();return;}
+        // Build the tab list before activating the final file. A multi-select
+        // must not decode every image, PDF and video on the way to that file.
+        var known=new Dictionary<string,Document>(StringComparer.OrdinalIgnoreCase);
+        foreach(var window in Editors)
+            foreach(var document in window.Documents)known.TryAdd(document.Path,document);
+        Document? last=null,queued=null;
         foreach(var path in files.Distinct(StringComparer.OrdinalIgnoreCase)){
             if(!File.Exists(path))continue;
-            var found=Editors.FirstOrDefault(w=>w.FindFile(path)!=null);
-            if(found!=null){
-                found.Select(found.FindFile(path)!);
-                found.Raise();
-                continue;
+            if(known.TryGetValue(path,out var found))last=found;
+            else{
+                if(current==null||split&&current.Documents.Count>0)current=NewWindow();
+                last=queued=current.QueueFile(path);
+                Remember(path);
             }
-            if(current==null||split&&current.Documents.Count>0) current=NewWindow();
-            current.Add(path);
-            if(split)current.Raise();
-            Remember(path);
+            if(split){last.Owner.Select(last);last.Owner.Raise();}
         }
-        if(!split&&files.Length>0){
-            var last=Editors.FirstOrDefault(w=>w.FindFile(files[^1])!=null);
-            (last??current)?.Raise();
+        if(!split&&last!=null){
+            if(queued!=null&&queued.Owner!=last.Owner){
+                queued.Owner.Select(queued);queued.Owner.Raise();
+            }
+            last.Owner.Select(last);last.Owner.Raise();
         }
         if(Editors.Count==0)NewWindow().Raise();
         PersistRecent();

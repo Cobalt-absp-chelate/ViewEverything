@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -19,6 +20,7 @@ public sealed class Peek : IDisposable
     private const int SystemKeyDown = 0x0104;
     private const int SystemKeyUp = 0x0105;
     private const uint SelectionItems = 1;
+    private const uint ItemsInViewOrder = 0x80000000;
     private const uint FileSystemPath = 0x80058000;
     private const uint NonBrowsingGuiStates = 0x1f;
     private const uint RootAncestor = 2;
@@ -32,6 +34,7 @@ public sealed class Peek : IDisposable
     private readonly Action<string[], Rectangle> open;
     private readonly Action close;
     private readonly Func<bool> visible;
+    private readonly Func<nint, bool>? isPreviewTarget;
     private readonly Control dispatcher = new() { Visible = false };
     private readonly KeyboardProc keyboardProc;
     private nint hook;
@@ -43,11 +46,12 @@ public sealed class Peek : IDisposable
     private bool disposed;
     private int configuration;
 
-    public Peek(Action<string[], Rectangle> open, Action close, Func<bool> visible)
+    public Peek(Action<string[], Rectangle> open, Action close, Func<bool> visible, Func<nint, bool>? isPreviewTarget = null)
     {
         this.open = open;
         this.close = close;
         this.visible = visible;
+        this.isPreviewTarget = isPreviewTarget;
         keyboardProc = HandleKeyboard;
         _ = dispatcher.Handle;
     }
@@ -125,9 +129,8 @@ public sealed class Peek : IDisposable
         if (foreground == 0)
             return CallNextHookEx(hook, code, message, data);
 
-        GetWindowThreadProcessId(foreground, out uint processId);
         nint focus = GetShellFocus(foreground);
-        if (focus == 0 && (processId != Environment.ProcessId || !visible()))
+        if (focus == 0 && !IsPreviewForeground(foreground))
             return CallNextHookEx(hook, code, message, data);
 
         int version = configuration;
@@ -140,7 +143,7 @@ public sealed class Peek : IDisposable
         if (disposed || version != configuration || GetForegroundWindow() != foreground)
             return;
 
-        if (focus != 0 && GetShellFocus(foreground) != focus)
+        if (focus == 0 ? !IsPreviewForeground(foreground) : GetShellFocus(foreground) != focus)
             return;
 
         if (visible())
@@ -162,6 +165,17 @@ public sealed class Peek : IDisposable
         };
         worker.SetApartmentState(ApartmentState.STA);
         worker.Start();
+    }
+
+    private bool IsPreviewForeground(nint window)
+    {
+        if (isPreviewTarget is null || !visible() || !TryGetGuiInfo(window, out var gui, out uint processId) ||
+            processId != Environment.ProcessId || gui.Caret != 0 || (gui.Flags & NonBrowsingGuiStates) != 0)
+        {
+            return false;
+        }
+
+        return isPreviewTarget(window);
     }
 
     private void Resolve(nint foreground, nint focus, int version)
@@ -210,9 +224,7 @@ public sealed class Peek : IDisposable
         if (windowClass is not ("CabinetWClass" or "ExploreWClass" or "Progman" or "WorkerW"))
             return 0;
 
-        uint thread = GetWindowThreadProcessId(foreground, out _);
-        var gui = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
-        if (thread == 0 || !GetGUIThreadInfo(thread, ref gui) || gui.Focus == 0 ||
+        if (!TryGetGuiInfo(foreground, out var gui, out _) || gui.Focus == 0 ||
             gui.Caret != 0 || (gui.Flags & NonBrowsingGuiStates) != 0 ||
             GetAncestor(gui.Focus, RootAncestor) != foreground)
         {
@@ -232,6 +244,13 @@ public sealed class Peek : IDisposable
         }
 
         return 0;
+    }
+
+    private static bool TryGetGuiInfo(nint window, out GuiThreadInfo info, out uint processId)
+    {
+        uint thread = GetWindowThreadProcessId(window, out processId);
+        info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        return thread != 0 && GetGUIThreadInfo(thread, ref info);
     }
 
     private static Selection? FindSelection(nint foreground, nint focus)
@@ -310,17 +329,22 @@ public sealed class Peek : IDisposable
         IEnumIdList? items = null;
         object? folder = null;
         nint parent = 0;
+        nint focused = 0;
         try
         {
             if (view.ItemCount(SelectionItems, out int count) != 0 || count == 0 ||
-                view.Items(SelectionItems, typeof(IEnumIdList).GUID, out items) != 0 || items is null ||
+                view.Items(SelectionItems | ItemsInViewOrder, typeof(IEnumIdList).GUID, out items) != 0 || items is null ||
                 view.GetFolder(in ShellFolderId, out folder) != 0 || folder is null ||
                 SHGetIDListFromObject(folder, out parent) != 0 || parent == 0)
             {
                 return null;
             }
 
-            var selected = new System.Collections.Generic.List<string>();
+            if (view.GetFocusedItem(out int focusIndex) == 0 && focusIndex >= 0)
+                view.Item(focusIndex, out focused);
+
+            var selected = new List<string>();
+            int primaryIndex = -1;
             Rectangle bounds = default;
             while (items.Next(1, out nint child, out _) == 0)
             {
@@ -329,11 +353,14 @@ public sealed class Peek : IDisposable
                 {
                     if (full != 0 && ReadName(full, FileSystemPath) is { } path && File.Exists(path))
                     {
-                        if (selected.Count == 0)
+                        bool primary = focused != 0 && ILIsEqual(focused, child);
+                        if (selected.Count == 0 || primary)
                         {
-                            bounds = SelectedBounds(focus, ReadName(full, 0));
+                            bounds = primary ? SelectedBounds(focus, ReadName(full, 0)) : Rectangle.Empty;
                             if (bounds.IsEmpty) bounds = EstimateBounds(view, viewWindow, child);
                         }
+                        if (primary)
+                            primaryIndex = selected.Count;
                         selected.Add(path);
                     }
                 }
@@ -344,11 +371,20 @@ public sealed class Peek : IDisposable
                 }
             }
 
-            return selected.Count == 0 ? null : new Selection(selected.ToArray(), bounds);
+            if (selected.Count == 0)
+                return null;
+            if (primaryIndex > 0)
+            {
+                string primary = selected[primaryIndex];
+                selected.RemoveAt(primaryIndex);
+                selected.Insert(0, primary);
+            }
+            return new Selection(selected.ToArray(), bounds);
         }
         finally
         {
             Marshal.FreeCoTaskMem(parent);
+            Marshal.FreeCoTaskMem(focused);
             Release(folder);
             Release(items);
         }
@@ -570,6 +606,9 @@ public sealed class Peek : IDisposable
     private static extern nint ILCombine(nint parent, nint child);
 
     [DllImport("shell32.dll")]
+    private static extern bool ILIsEqual(nint first, nint second);
+
+    [DllImport("shell32.dll")]
     private static extern int SHGetNameFromIDList(nint pidl, uint kind, out nint name);
 
     [ComImport, Guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
@@ -634,11 +673,11 @@ public sealed class Peek : IDisposable
         void GetCurrentViewMode();
         void SetCurrentViewMode();
         [PreserveSig] int GetFolder(in Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object? folder);
-        void Item();
+        [PreserveSig] int Item(int index, out nint child);
         [PreserveSig] int ItemCount(uint flags, out int count);
         [PreserveSig] int Items(uint flags, in Guid iid, out IEnumIdList? items);
         void GetSelectionMarkedItem();
-        void GetFocusedItem();
+        [PreserveSig] int GetFocusedItem(out int index);
         [PreserveSig] int GetItemPosition(nint child, out Point position);
         [PreserveSig] int GetSpacing(out Point spacing);
     }

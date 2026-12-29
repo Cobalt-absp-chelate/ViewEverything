@@ -11,7 +11,7 @@ using System.Windows.Media;
 
 namespace ViewEverything.Native;
 
-internal sealed class RichView : DocumentView
+internal sealed class RichView : DocumentView, IReadingSurface
 {
     private readonly bool rtf;
     private readonly Grid host = new();
@@ -39,6 +39,11 @@ internal sealed class RichView : DocumentView
     private string savedSource = "";
     private string renderedSource = "";
     private NativeMarkup.Page? htmlPage;
+    private double topInset;
+
+    public FrameworkElement CommandBar => Tools;
+    public Size? NaturalPageSize => null;
+    public event Action<Size>? PageSizeAvailable { add { } remove { } }
 
     public RichView(string path, bool preview) : base(path, preview)
     {
@@ -52,18 +57,21 @@ internal sealed class RichView : DocumentView
             host.Children.Add(rich);
             if (!preview)
             {
-                FormatButton("粗体", EditingCommands.ToggleBold, "Ctrl+B");
-                FormatButton("斜体", EditingCommands.ToggleItalic, "Ctrl+I");
-                FormatButton("下划线", EditingCommands.ToggleUnderline, "Ctrl+U");
-                FormatButton("项目符号", EditingCommands.ToggleBullets);
-                FormatButton("编号", EditingCommands.ToggleNumbering);
-                FormatButton("左对齐", EditingCommands.AlignLeft);
-                FormatButton("居中", EditingCommands.AlignCenter);
-                FormatButton("右对齐", EditingCommands.AlignRight);
+                var type = ReadingCommands.Group(Tools);
+                FormatButton(type, "\uE8DD", "粗体", EditingCommands.ToggleBold, "Ctrl+B");
+                FormatButton(type, "\uE8DB", "斜体", EditingCommands.ToggleItalic, "Ctrl+I");
+                FormatButton(type, "\uE8DC", "下划线", EditingCommands.ToggleUnderline, "Ctrl+U");
+                var alignment = ReadingCommands.Group(Tools);
+                FormatButton(alignment, "\uE8E4", "左对齐", EditingCommands.AlignLeft);
+                FormatButton(alignment, "\uE8E3", "居中", EditingCommands.AlignCenter);
+                FormatButton(alignment, "\uE8E2", "右对齐", EditingCommands.AlignRight);
+                var lists = ReadingCommands.Group(Tools);
+                FormatButton(lists, "\uE8FD", "项目符号", EditingCommands.ToggleBullets);
+                FormatButton(lists, "\uEA1C", "编号", EditingCommands.ToggleNumbering);
                 var sizes = new ComboBox { Width = 65, Margin = new Thickness(4), ItemsSource = new[] { 11, 12, 14, 16, 18, 20, 24, 28, 36, 48 } };
                 AutomationProperties.SetName(sizes, "文字大小");
                 sizes.SelectionChanged += (_, _) => { if (ready && sizes.SelectedItem is int size) { rich.Selection.ApplyPropertyValue(TextElement.FontSizeProperty, (double)size); rich.Focus(); } };
-                Tools.Children.Add(sizes);
+                type.Children.Add(sizes);
                 rich.TextChanged += (_, _) => { if (ready) Changed(); };
             }
         }
@@ -76,15 +84,17 @@ internal sealed class RichView : DocumentView
             rendered.SizeChanged += (_, _) => NativeMarkup.FitImages(htmlPage, rendered);
             host.Children.Add(rendered);
             host.Children.Add(source);
-            editMode = Tool("查看源代码", () => _ = Run(SwitchMode));
+            editMode = ReadingCommands.Icon(ReadingCommands.Group(Tools), "\uE943", "查看源代码", () => _ = Run(SwitchMode));
             source.TextChanged += (_, _) => { if (ready) Changed(!string.Equals(source.Text, savedSource, StringComparison.Ordinal)); };
-            Tool("A−", () => ZoomHtml(-10), "缩小");
-            Tool("A+", () => ZoomHtml(10), "放大");
+            var zoom = ReadingCommands.Group(Tools);
+            ReadingCommands.Icon(zoom, "\uE71F", "缩小", () => ZoomHtml(-10));
+            ReadingCommands.Icon(zoom, "\uE8A3", "放大", () => ZoomHtml(10));
         }
         if (!preview)
         {
-            Tool("另存为", () => _ = SaveAsAsync(), "Ctrl+S");
-            Tool("导出纯文本", () => _ = ExportText());
+            var outputs = ReadingCommands.Group(Tools);
+            ReadingCommands.Icon(outputs, "\uE74E", "另存为", () => _ = SaveAsAsync(), "Ctrl+S");
+            ReadingCommands.Icon(outputs, "\uE8A5", "导出纯文本", () => _ = ExportText());
         }
         Layout.Children.Add(host);
         Loaded += (_, _) =>
@@ -93,6 +103,17 @@ internal sealed class RichView : DocumentView
             requested = true;
             _ = Run(Open);
         };
+    }
+
+    public void SetCommandBarHosted(bool hosted) => ReadingCommands.Host(Layout, Tools, hosted);
+
+    public void SetTopInset(double dips)
+    {
+        if (!double.IsFinite(dips)) return;
+        topInset = Math.Max(0, dips);
+        rich.Padding = new Thickness(23, 17 + topInset, 23, 25);
+        source.Padding = new Thickness(16, 16 + topInset, 16, 16);
+        if (htmlPage is not null) htmlPage.Document.PagePadding = new Thickness(26, 19 + topInset, 26, 35);
     }
 
     private async Task Open()
@@ -124,7 +145,11 @@ internal sealed class RichView : DocumentView
         showingSource = !showingSource;
         rendered.Visibility = showingSource ? Visibility.Collapsed : Visibility.Visible;
         source.Visibility = showingSource ? Visibility.Visible : Visibility.Collapsed;
-        if (editMode is not null) editMode.Content = showingSource ? "返回预览" : "查看源代码";
+        if (editMode is not null)
+        {
+            editMode.Content = Ui.Glyph(showingSource ? "\uE890" : "\uE943");
+            ReadingCommands.Label(editMode, showingSource ? "返回预览" : "查看源代码", null);
+        }
         if (showingSource) source.Focus();
     }
 
@@ -147,6 +172,7 @@ internal sealed class RichView : DocumentView
         });
         rendered.Document = page.Document;
         htmlPage = page;
+        if (topInset > 0) SetTopInset(topInset);
         NativeMarkup.FitImages(htmlPage, rendered);
         renderedSource = html;
     }
@@ -157,10 +183,11 @@ internal sealed class RichView : DocumentView
         NativeMarkup.FitImages(htmlPage, rendered);
     }
 
-    private void FormatButton(string label, RoutedUICommand command, string? shortcut = null)
+    private void FormatButton(Panel group, string glyph, string label, RoutedUICommand command, string? shortcut = null)
     {
-        var button = new Button { Content = label, Command = command, CommandTarget = rich, Margin = new Thickness(2), MinHeight = 31, ToolTip = shortcut };
-        Tools.Children.Add(button);
+        var button = ReadingCommands.Icon(group, glyph, label, null, shortcut);
+        button.Command = command;
+        button.CommandTarget = rich;
     }
 
     private byte[] SaveRtf()

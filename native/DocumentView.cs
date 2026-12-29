@@ -11,6 +11,15 @@ using Microsoft.Win32;
 
 namespace ViewEverything.Native;
 
+public interface IReadingSurface
+{
+    FrameworkElement CommandBar { get; }
+    void SetCommandBarHosted(bool hosted);
+    void SetTopInset(double dips);
+    Size? NaturalPageSize { get; }
+    event Action<Size>? PageSizeAvailable;
+}
+
 public interface IDocumentView : IDisposable
 {
     bool IsDirty { get; }
@@ -54,7 +63,7 @@ internal abstract class DocumentView : UserControl, IDocumentView
     }
     protected Button Tool(string name, Action click, string? tip=null)
     {
-        var b=Ui.Action(name,click,tip);
+        var b=Commands.Create(name,click,tip);
         Tools.Children.Add(b);
         return b;
     }
@@ -94,6 +103,7 @@ internal static class Ui
         b.Content=Glyph(glyph);
         b.Width=34;b.Height=32;b.MinWidth=0;b.Padding=new Thickness(0);
         System.Windows.Automation.AutomationProperties.SetName(b,label);
+        Commands.Tooltip(b);
         return b;
     }
     internal static TextBlock Label(string text,double size=14,FontWeight? weight=null)=>new(){Text=text, FontSize=size, FontWeight=weight??FontWeights.Normal,VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};

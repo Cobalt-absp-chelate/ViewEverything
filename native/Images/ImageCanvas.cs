@@ -149,7 +149,10 @@ internal sealed class ImageCanvas : FrameworkElement
     private double zoomAtStart = 1;
     private bool zoomWasFit;
     private ImageTool tool;
+    private bool pageLayout;
+    private Brush? pageAccent;
 
+    internal event Action<double>? InsetChanged;
     internal event Action? Changed;
     internal event Action<ImageMark>? MarkAdded;
     internal event Action<int, ImageMark>? MarkMoved;
@@ -191,6 +194,22 @@ internal sealed class ImageCanvas : FrameworkElement
         RefreshCursor();
     }
 
+    internal void UsePageLayout()
+    {
+        pageLayout = true;
+        zoomToFit = false;
+        zoom = 1;
+        pan = new Vector();
+    }
+
+    internal void SetPageAccent(Brush? accent)
+    {
+        if (ReferenceEquals(pageAccent, accent))
+            return;
+        pageAccent = accent;
+        InvalidateVisual();
+    }
+
     internal void Update(BitmapSource source, IReadOnlyList<ImageMark> annotations, bool reset)
     {
         bitmap = source;
@@ -201,13 +220,28 @@ internal sealed class ImageCanvas : FrameworkElement
         {
             ClearSelection();
             selectedMark = -1;
-            zoomToFit = true;
+            zoomToFit = !pageLayout;
         }
         if (zoomToFit)
             Fit();
         else
             ClampPan();
         InvalidateVisual();
+    }
+
+    private double topInset;
+    internal void SetInset(double height)
+    {
+        if (Math.Abs(height - topInset) < .5)
+            return;
+        InsetChanged?.Invoke(height);
+        if (pageLayout)
+        {
+            topInset = height;
+            return;
+        }
+        topInset=height;
+        if(zoomToFit) Fit(); else InvalidateVisual();
     }
 
     internal void Fit()
@@ -217,7 +251,7 @@ internal sealed class ImageCanvas : FrameworkElement
         if (bitmap is not null && ActualWidth > 0 && ActualHeight > 0)
         {
             double width = Math.Max(1, ActualWidth - 36);
-            double height = Math.Max(1, ActualHeight - 36);
+            double height = Math.Max(1, ActualHeight - topInset - 28);
             zoom = Math.Min(1, Math.Min(width / bitmap.PixelWidth, height / bitmap.PixelHeight));
         }
         UpdateDisplay();
@@ -265,7 +299,7 @@ internal sealed class ImageCanvas : FrameworkElement
     private Rect ImageBounds => bitmap is null ? Rect.Empty : new Rect(0, 0, bitmap.PixelWidth, bitmap.PixelHeight);
     private Point Origin => bitmap is null ? new Point() :
         new Point((ActualWidth - bitmap.PixelWidth * zoom) / 2 + pan.X,
-            (ActualHeight - bitmap.PixelHeight * zoom) / 2 + pan.Y);
+            (ActualHeight + (pageLayout ? 0 : topInset) - bitmap.PixelHeight * zoom) / 2 + pan.Y);
 
     private Point ImagePoint(Point local)
     {
@@ -340,6 +374,16 @@ internal sealed class ImageCanvas : FrameworkElement
             var box = ScreenRect((movingMark ?? marks[selectedMark]).Bounds());
             DrawOutline(context, box, false);
         }
+        if (pageAccent is not null && pageLayout)
+        {
+            double scale = RenderTransform is ScaleTransform transform ? transform.ScaleX : 1;
+            double weight = Math.Min(3 / Math.Max(.001, scale), Math.Min(ActualWidth, ActualHeight) / 2);
+            if (weight > 0)
+            {
+                context.DrawRectangle(null, new Pen(pageAccent, weight),
+                    new Rect(weight / 2, weight / 2, ActualWidth - weight, ActualHeight - weight));
+            }
+        }
     }
 
     private static void DrawOutline(DrawingContext context, Rect box, bool handles)
@@ -355,7 +399,7 @@ internal sealed class ImageCanvas : FrameworkElement
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (bitmap is null)
+        if (bitmap is null || pageLayout)
             return;
         ZoomAt(Math.Pow(1.2, e.Delta / 120.0), e.GetPosition(this));
         e.Handled = true;

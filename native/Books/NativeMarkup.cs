@@ -150,9 +150,14 @@ internal static class NativeMarkup
 
     internal static void FitImages(Page? page, FlowDocumentScrollViewer viewer)
     {
-        if (page is null || viewer.ActualWidth <= 0) return;
+        if (viewer.ActualWidth > 0) FitImages(page, viewer.ActualWidth, viewer.Zoom);
+    }
+
+    internal static void FitImages(Page? page, double viewportWidth, double zoom)
+    {
+        if (page is null || viewportWidth <= 0) return;
         var margin = page.Document.PagePadding;
-        double width = Math.Max(50, (viewer.ActualWidth - 20) * 100 / viewer.Zoom - margin.Left - margin.Right);
+        double width = Math.Max(16, (viewportWidth - 20) * 100 / zoom - margin.Left - margin.Right);
         foreach (Image image in page.Images)
             if (image.Source is BitmapSource bitmap)
                 FitImage(image, bitmap, Math.Min(page.Comic ? 950 : 700, width), page.Comic ? 1400 : 590);

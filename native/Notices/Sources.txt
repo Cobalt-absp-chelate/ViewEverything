@@ -1,0 +1,11 @@
+OpenMcdf 3.4.0, Copyright © 2010–2025 Federico Blaseotto and Jeremy Powell
+The unmodified library is distributed under the Mozilla Public License 2.0.
+Source for this version is available at
+https://github.com/openmcdf/openmcdf/tree/687fae7286167035a2a1f2c7ab39720679a187a5
+
+Native lens adaptation and license
+https://github.com/Oliverrr2424/webgl-apple-liquid-glass/tree/e8030bd0732bc91652e44b85f84e2ed7aa498679
+See LiquidGlass.txt for the MIT notice.
+
+FFmpeg is invoked only when separately installed. No FFmpeg binaries are bundled.
+The Windows OCR engine uses locally installed recognition languages.

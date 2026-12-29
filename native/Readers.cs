@@ -15,6 +15,8 @@ internal static class Readers
         ".epub" or ".fb2" or ".mobi" or ".prc" or ".cbz"=>new BookView(path,preview),
         ".rtf" or ".html" or ".htm" or ".xhtml"=>new RichView(path,preview),
         ".obj" or ".stl" or ".ply" or ".off" or ".dae" or ".glb" or ".gltf" or ".fbx" or ".3ds" or ".3mf" or ".blend" or ".x" or ".usd" or ".usdz" or ".usda" or ".usdc"=>new ModelView(path,preview),
+        ".doc"=>new TextView(path,preview),
+        _ when new FileInfo(path).Length>4*1024*1024=>new LargeTextView(path,preview),
         _=>new TextView(path,preview)
     };
 }
