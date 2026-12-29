@@ -46,12 +46,12 @@ internal sealed class LargeTextView : ToolbarDocument
     private string priorQuery = "";
     private double topInset;
 
-    internal LargeTextView(string path, bool preview) : base(path, preview)
+    internal LargeTextView(string path, bool preview, bool forceHex = false) : base(path, preview)
     {
         encoding.ItemsSource = new[] { "自动编码", "UTF-8", "GB18030", "UTF-16 LE", "UTF-16 BE", "Windows-1252", "十六进制" };
-        encoding.SelectedIndex = 0;
+        encoding.SelectedIndex = forceHex ? 6 : 0;
         AutomationProperties.SetName(encoding, "文本编码");
-        Tools.Children.Add(encoding);
+        if (!forceHex) Tools.Children.Add(encoding);
         encoding.SelectionChanged += (_, _) => { if (initialized) _ = Open(reset: true); };
         AddIcon(Tools, "\uE721", "在整个文件中查找 · Ctrl+F", FindBox);
         AddIcon(Tools, "\uE72C", "重新读取文件", () => _ = Open(reset: false));

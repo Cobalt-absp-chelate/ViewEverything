@@ -11,7 +11,8 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Grid RenderTransformOrigin=".5,.5" SnapsToDevicePixels="True">
+          <Grid x:Name="face" RenderTransformOrigin=".5,.5" SnapsToDevicePixels="True">
+            <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
             <Border Background="{TemplateBinding Background}" BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}" CornerRadius="{DynamicResource Radius}"/>
             <Border x:Name="hover" Background="{DynamicResource Hover}" CornerRadius="{DynamicResource Radius}" Opacity="0"/>
             <ContentPresenter x:Name="label" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
@@ -21,7 +22,10 @@
               <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="hover" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.10"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
               <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="hover" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
             </Trigger>
-            <Trigger Property="IsPressed" Value="True"><Setter TargetName="label" Property="Opacity" Value=".62"/></Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="label" Property="Opacity" Value=".72"/>
+              <Setter TargetName="face" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX=".965" ScaleY=".965"/></Setter.Value></Setter>
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".42"/></Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/><Setter Property="BorderThickness" Value="1"/></Trigger>
           </ControlTemplate.Triggers>
@@ -30,6 +34,25 @@
     </Setter>
   </Style>
   <Style TargetType="Button" BasedOn="{StaticResource Plain}"/>
+  <Style x:Key="GlassCommand" TargetType="Button" BasedOn="{StaticResource Plain}">
+    <Setter Property="Height" Value="32"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Padding" Value="10,4"/>
+  </Style>
+  <Style x:Key="MistCommand" TargetType="Button" BasedOn="{StaticResource Plain}">
+    <Setter Property="Height" Value="33"/>
+    <Setter Property="Padding" Value="10,4"/>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Accent}"/></Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="FluentCommand" TargetType="Button" BasedOn="{StaticResource Plain}">
+    <Setter Property="Height" Value="32"/>
+    <Setter Property="Padding" Value="9,4"/>
+    <Style.Triggers>
+      <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#13000000"/></Trigger>
+    </Style.Triggers>
+  </Style>
   <Style TargetType="ToolTip">
     <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">

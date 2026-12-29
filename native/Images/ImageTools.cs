@@ -27,6 +27,15 @@ public sealed partial class ImageView
         if (!CanEdit)
             return;
         var menu = new ContextMenu { Placement = PlacementMode.Bottom, PlacementTarget = moreButton };
+        if (undoButton.Visibility == Visibility.Collapsed)
+        {
+            Append("撤销", Undo, undoButton.IsEnabled);
+            Append("重做", Redo, redoButton.IsEnabled);
+            menu.Items.Add(new Separator());
+        }
+        if (actualSize?.Visibility == Visibility.Collapsed) Append("实际像素", ActualImagePixels);
+        if (adjustments?.Visibility == Visibility.Collapsed) Append("调整色彩…", AdjustImage);
+        if (infoButton.Visibility == Visibility.Collapsed) Append("图片信息", ShowInfo);
         Append("向左旋转", () => Transform(new RotateTransform(-90)));
         Append("水平翻转", () => Transform(new ScaleTransform(-1, 1)));
         Append("垂直翻转", () => Transform(new ScaleTransform(1, -1)));

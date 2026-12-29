@@ -9,7 +9,7 @@ using System.Linq;
 using System.Diagnostics;
 namespace ViewEverything.Native;
 
-internal static class Smoke
+internal static partial class Smoke
 {
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool PrintWindow(nint hwnd,nint dc,int flags);
@@ -18,6 +18,8 @@ internal static class Smoke
     internal static async Task Run(Desktop app,string folder)
     {
 
+        bool offscreen=Environment.GetEnvironmentVariable("VE_TEST_CAPTURE")!="hardware";
+        if(offscreen)RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         Directory.CreateDirectory(folder);
         var log=Path.Combine(folder,"run.txt");
         File.WriteAllText(log,"");
@@ -28,13 +30,35 @@ internal static class Smoke
             await Task.Delay(550);
             w.UpdateLayout();
             var dpi=VisualTreeHelper.GetDpi(w);
-            using var bmp=new System.Drawing.Bitmap((int)(w.ActualWidth*dpi.DpiScaleX),(int)(w.ActualHeight*dpi.DpiScaleY));
-            using(var surface=System.Drawing.Graphics.FromImage(bmp)){
-                var dc=surface.GetHdc();
-                try{if(!PrintWindow(new System.Windows.Interop.WindowInteropHelper(w).Handle,dc,2))throw new IOException("窗口捕获失败");}
-                finally{surface.ReleaseHdc(dc);}
+            var file=Path.Combine(folder,name+".png");
+            int width=(int)Math.Ceiling(w.ActualWidth*dpi.DpiScaleX);
+            int height=(int)Math.Ceiling(w.ActualHeight*dpi.DpiScaleY);
+            if(offscreen){
+                var target=new RenderTargetBitmap(width,height,dpi.PixelsPerInchX,dpi.PixelsPerInchY,PixelFormats.Pbgra32);
+                target.Render((Visual)w.Content);
+                var image=new PngBitmapEncoder();
+                image.Frames.Add(BitmapFrame.Create(target));
+                using var output=File.Create(file);
+                image.Save(output);
+            }else{
+                using var bmp=new System.Drawing.Bitmap(width,height);
+                using(var surface=System.Drawing.Graphics.FromImage(bmp)){
+                    var dc=surface.GetHdc();
+                    try{if(!PrintWindow(new System.Windows.Interop.WindowInteropHelper(w).Handle,dc,2))throw new IOException("窗口捕获失败");}
+                    finally{surface.ReleaseHdc(dc);}
+                }
+                bmp.Save(file,System.Drawing.Imaging.ImageFormat.Png);
             }
-            bmp.Save(Path.Combine(folder,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+            using(var capture=new System.Drawing.Bitmap(file)){
+                var first=capture.GetPixel(0,0);
+                var varied=false;
+                for(int y=4;y<Math.Min(height,160)&&!varied;y+=3)
+                    for(int x=4;x<width;x+=3){
+                        var sample=capture.GetPixel(x,y);
+                        if(Math.Abs(sample.R-first.R)+Math.Abs(sample.G-first.G)+Math.Abs(sample.B-first.B)>100){varied=true;break;}
+                    }
+                if(!varied)throw new InvalidOperationException("Blank capture: "+name);
+            }
             Log(name+" "+Environment.WorkingSet/1048576+" MiB");
         }
         void VerifyResize(Workspace window){
@@ -85,6 +109,7 @@ internal static class Smoke
                 w.TestHide();
                 Check(editor.Editor.Text=="草稿测试"&&d.Dirty,"preserve editor "+key);
             }
+            await CheckReadingLayouts(app,w,folder,Check,Shot);
             var batch=Enumerable.Range(0,60).Select(i=>Path.Combine(folder,$"batch-{i:D2}.txt")).ToArray();
             foreach(var path in batch)File.WriteAllText(path,"批量打开");
             var group=app.NewWindow();
@@ -156,11 +181,24 @@ internal static class Smoke
             }
             Log("OK");
         }catch(Exception ex){Log(ex.ToString());}
-        finally{foreach(var w in app.Editors.ToArray())w.ForceClose();app.Quick?.ForceClose();app.Shutdown();}
+        finally{
+            try { app.Quick?.ForceClose();foreach(var w in app.Editors.ToArray())w.ForceClose(); }
+            catch(Exception error){ Log(error.ToString()); }
+            finally{ app.Shutdown(); }
+        }
     }
 }
 internal sealed partial class Workspace
 {
+    internal bool TestSelectedVisible()
+    {
+        if (tabScroll==null||CurrentFile==null||!tabBodies.TryGetValue(CurrentFile,out var active)) return false;
+        var x=active.TranslatePoint(new Point(),tabScroll).X;
+        return x>=-1&&x+active.ActualWidth<=tabScroll.ActualWidth+1;
+    }
+    internal void TestMarkup(){
+        if(CurrentFile?.View is ImageView view)view.TestToggleTools();
+    }
     internal void TestHide()=>HideSettings();
     internal void TestPromote()=>Promote();
     internal void TestManualResize(System.Drawing.Rectangle bounds)
@@ -169,5 +207,9 @@ internal sealed partial class Workspace
         SetPixels(bounds);
         SendMessage(hwnd,ExitSizeMove,0,0);
     }
+}
+public sealed partial class ImageView
+{
+    internal void TestToggleTools()=>ToggleMarkup();
 }
 #endif

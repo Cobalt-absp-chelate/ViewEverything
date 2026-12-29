@@ -37,26 +37,25 @@ internal sealed class TextView:ToolbarDocument
     readonly long size;
     bool isHex,loading,reading,initialized;
     int revision,request;
-    long part;
+    LargeTextView? hexReader;
+    readonly Grid content = new();
     Encoding codec=new UTF8Encoding(false);
     bool bom;
-    bool Chunked=>size>4*1024*1024&&!doc||isHex;
-    int BlockSize=>isHex?16384:256*1024;
-    long Count=>Math.Max(1,(size+BlockSize-1)/BlockSize);
+
 
     internal TextView(string path,bool preview):base(path,preview)
     {
         ext=Path.GetExtension(path).ToLowerInvariant();markdown=ext is ".md" or ".markdown" or ".mdown";
         doc=ext==".doc";size=new FileInfo(path).Length;
         reading=markdown&&size<1800000;
-        var content=new Grid();content.Children.Add(Editor);content.Children.Add(page);
+        content.Children.Add(Editor);content.Children.Add(page);
         DockPanel.SetDock(search,Dock.Top);Layout.Children.Add(search);Layout.Children.Add(content);
         Editor.TextChanged+=(_,_)=>{if(!loading&&initialized){Changed();revision++;encoding.IsEnabled=false;}};
         Editor.AllowDrop=false;
         search.Children.Add(query);
         search.Children.Add(Ui.Action("上一个",()=>Find(true)));
         search.Children.Add(Ui.Action("下一个",()=>Find(false)));
-        if(!preview&&!Chunked){
+        if(!preview){
             search.Children.Add(replacement);
             search.Children.Add(Ui.Action("替换",()=>{if(!Editor.IsReadOnly&&query.Text.Length>0&&Editor.SelectedText.Equals(query.Text,StringComparison.OrdinalIgnoreCase))Editor.SelectedText=replacement.Text;Find(false);}));
             search.Children.Add(Ui.Action("全部替换",()=>{if(!Editor.IsReadOnly&&query.Text.Length>0){Editor.SelectAll();Editor.SelectedText=Editor.Text.Replace(query.Text,replacement.Text,StringComparison.OrdinalIgnoreCase);}}));
@@ -64,12 +63,13 @@ internal sealed class TextView:ToolbarDocument
         search.Children.Add(Ui.Icon("\uE8BB","收起",()=>search.Visibility=Visibility.Collapsed));
         query.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){Find(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));e.Handled=true;}};
         PreviewKeyDown+=(_,e)=>{
+            if(isHex)return;
             if(Keyboard.Modifiers.HasFlag(ModifierKeys.Control)&&e.Key is Key.F or Key.H){FindBox();e.Handled=true;}
             if(e.Key==Key.Escape){search.Visibility=Visibility.Collapsed;Editor.Focus();}
         };
         encoding.ItemsSource=new[]{"自动","UTF-8","GB18030","UTF-16 LE","UTF-16 BE","Windows-1252","十六进制"};
         encoding.SelectedIndex=0;
-        encoding.SelectionChanged+=(_,_)=>{if(!loading&&!IsDirty){part=0;_=Load();}};
+        encoding.SelectionChanged+=(_,_)=>{if(!loading&&!IsDirty){_=Load();}};
         Editor.IsReadOnly=true;
         _=Load();
     }
@@ -90,20 +90,34 @@ internal sealed class TextView:ToolbarDocument
                 codec=selected switch{1=>new UTF8Encoding(false),2=>Encoding.GetEncoding(54936),3=>Encoding.Unicode,4=>Encoding.BigEndianUnicode,5=>Encoding.GetEncoding(1252),_=>Detect(head)};
                 isHex=selected==6||selected==0&&codec.CodePage is not (1200 or 1201)&&head.Contains((byte)0);
                 bom=head.AsSpan().StartsWith(new byte[]{239,187,191})&&codec.CodePage==65001||codec.CodePage==1200&&head.AsSpan().StartsWith(new byte[]{255,254})||codec.CodePage==1201&&head.AsSpan().StartsWith(new byte[]{254,255});
-                var offset=part*BlockSize;file.Position=offset;
-                var data=new byte[Chunked?Math.Min(size-offset,BlockSize+4):size];
+                if (seq!=request || Lifetime.IsCancellationRequested) return;
+                if (isHex)
+                {
+                    reading=false;
+                    search.Visibility=Visibility.Collapsed;
+                    Editor.Visibility=page.Visibility=Visibility.Collapsed;
+                    if(hexReader==null)
+                    {
+                        hexReader=new LargeTextView(FilePath,Preview,forceHex:true);
+                        hexReader.SetCommandBarHosted(true);
+                        hexReader.SetTopInset(readerInset);
+                        content.Children.Add(hexReader);
+                    }
+                    Tools.Children.Clear();
+                    Tools.Children.Add(encoding);
+                    Tools.Children.Add(Commands.Split());
+                    Tools.Children.Add(hexReader.CommandBar);
+                    return;
+                }
+                DetachHex();
+                file.Position=0;
+                var data=new byte[size];
                 await file.ReadExactlyAsync(data,Lifetime.Token);
                 if(seq!=request||Lifetime.IsCancellationRequested)return;
-                var start=part==0&&bom?(codec.CodePage==65001?3:2):0;
-                var end=Chunked?Math.Min(data.Length,BlockSize):data.Length;
-                if(codec.CodePage==65001&&!isHex){
-                    while(start<data.Length&&(data[start]&192)==128)start++;
-                    while(end<data.Length&&(data[end]&192)==128)end++;
-                }
-                Editor.Text=isHex?Hex(data,end,offset):codec.GetString(data,start,Math.Max(0,end-start));
-                if(isHex)reading=false;
+                int start=bom?(codec.CodePage==65001?3:2):0;
+                Editor.Text=codec.GetString(data,start,data.Length-start);
             }
-            Editor.IsReadOnly=Preview||Chunked;Editor.IsUndoEnabled=!Editor.IsReadOnly;
+            Editor.IsReadOnly=Preview||isHex;Editor.IsUndoEnabled=!Editor.IsReadOnly;
             Editor.ScrollToHome();initialized=true;
             Toolbar();ShowDocument();
         }catch(Exception e){if(!Lifetime.IsCancellationRequested)Notice(e.Message);}
@@ -118,39 +132,28 @@ internal sealed class TextView:ToolbarDocument
             utf8.GetDecoder().GetCharCount(data,0,data.Length,false);return utf8;
         }catch(DecoderFallbackException){return Encoding.GetEncoding(54936);}
     }
-    static string Hex(byte[] data,int length,long start)
+    void DetachHex()
     {
-        var s=new StringBuilder();
-        for(int i=0;i<length;i+=16){
-            s.Append((start+i).ToString("X8")).Append("   ");
-            for(int j=0;j<16;j++)s.Append(i+j<length?data[i+j].ToString("X2")+" ":"   ");
-            s.Append("  ");
-            for(int j=i;j<Math.Min(length,i+16);j++)s.Append(data[j] is >=32 and <127?(char)data[j]:'·');
-            s.AppendLine();
-        }
-        return s.ToString();
+        if(hexReader==null)return;
+        Tools.Children.Remove(hexReader.CommandBar);
+        content.Children.Remove(hexReader);
+        hexReader.Dispose();
+        hexReader=null;
     }
+    public override void Dispose(){DetachHex();base.Dispose();}
     void Toolbar()
     {
         Tools.Children.Clear();
-        if(markdown&&!Chunked)Tool(reading?(Preview?"源码":"编辑"):"预览",()=>{reading=!reading;ShowDocument();Toolbar();});
+        if(markdown&&!isHex)Tool(reading?(Preview?"源码":"编辑"):"预览",()=>{reading=!reading;ShowDocument();Toolbar();});
         if(!doc&&!Preview&&!reading)Tools.Children.Add(encoding);
-        if(Chunked){
-            Tool("上一段",()=>{part--;_=Load();}).IsEnabled=part>0;
-            var jump=new TextBox{Text=(part+1).ToString(),Width=72,ToolTip="输入分段编号后按 Enter"};
-            jump.KeyDown+=(_,e)=>{if(e.Key==Key.Enter&&long.TryParse(jump.Text,out long p)){part=Math.Clamp(p,1,Count)-1;_=Load();}};
-            Tools.Children.Add(jump);
-            Tools.Children.Add(Ui.Label(" / "+Count));
-            Tool("下一段",()=>{part++;_=Load();}).IsEnabled=part+1<Count;
-        }
-        if(!reading&&!isHex)Tool("换行",()=>Editor.TextWrapping=Editor.TextWrapping==TextWrapping.Wrap?TextWrapping.NoWrap:TextWrapping.Wrap);
-        if(!Preview&&!Chunked&&ext==".json")Tool("格式化",()=>{
+        if(!reading)Tool("换行",()=>Editor.TextWrapping=Editor.TextWrapping==TextWrapping.Wrap?TextWrapping.NoWrap:TextWrapping.Wrap);
+        if(!Preview&&!isHex&&ext==".json")Tool("格式化",()=>{
             try{using var d=JsonDocument.Parse(Editor.Text);Editor.SelectAll();Editor.SelectedText=JsonSerializer.Serialize(d.RootElement,new JsonSerializerOptions{WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping});Notice("");}catch(JsonException e){Notice(e.Message);}
         });
         if(Tools.Children.Count>0)Tools.Children.Add(Commands.Split());
         Tool("查找",FindBox,"Ctrl+F");
         Tool("A−",()=>Zoom(-1));Tool("A+",()=>Zoom(1));
-        if(!Preview){Tools.Children.Add(Commands.Split());Tool("打印",Print);if(!Chunked)Tool(doc?"导出文本":"另存为",async()=>await SaveAsAsync());}
+        if(!Preview){Tools.Children.Add(Commands.Split());Tool("打印",Print);if(!isHex)Tool(doc?"导出文本":"另存为",async()=>await SaveAsAsync());}
         if(!reading&&!Preview){
             info.Text=(doc?"Word 正文":isHex?"HEX":codec.WebName.ToUpperInvariant())+"   "+Ui.Size(size);
             info.Margin=new Thickness(10,0,6,0);info.SetResourceReference(TextBlock.ForegroundProperty,"Muted");Tools.Children.Add(info);
@@ -159,6 +162,7 @@ internal sealed class TextView:ToolbarDocument
     double readerInset;
     public override void SetTopInset(double dips){
         readerInset=dips;
+        hexReader?.SetTopInset(dips);
         Editor.Padding=new Thickness(23,16+dips,23,16);
         if(page.Document is {} doc)doc.PagePadding=new Thickness(42,22+dips,42,44);
         search.Margin=new Thickness(14,2+dips,14,6);
@@ -191,7 +195,7 @@ internal sealed class TextView:ToolbarDocument
         string s=Editor.Text;string term=query.Text;
         int i=previous?(Editor.SelectionStart==0?-1:s.LastIndexOf(term,Editor.SelectionStart-1,StringComparison.OrdinalIgnoreCase)):s.IndexOf(term,Editor.SelectionStart+Editor.SelectionLength,StringComparison.OrdinalIgnoreCase);
         if(i<0)i=previous?s.LastIndexOf(term,StringComparison.OrdinalIgnoreCase):s.IndexOf(term,StringComparison.OrdinalIgnoreCase);
-        if(i<0){Notice(Chunked?"本段未找到":"未找到");return;}
+        if(i<0){Notice("未找到");return;}
         Notice("");Editor.Focus();Editor.Select(i,term.Length);Editor.ScrollToLine(Editor.GetLineIndexFromCharacterIndex(i));
     }
     void Print(){
@@ -202,7 +206,7 @@ internal sealed class TextView:ToolbarDocument
     }
     public override async Task<bool> SaveAsAsync()
     {
-        if(Preview||Chunked||!initialized)return false;
+        if(Preview||isHex||!initialized)return false;
         var snapshot=Editor.Text;int rev=revision;
         var encoded=(Encoding)codec.Clone();encoded.EncoderFallback=EncoderFallback.ExceptionFallback;
         try{

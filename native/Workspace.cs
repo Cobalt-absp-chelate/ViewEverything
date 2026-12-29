@@ -107,6 +107,8 @@ internal sealed partial class Workspace : Window
         SizeChanged+=(_,e)=>{
             if(e.WidthChanged){
                 ArrangeCommands();
+                if(VerticalTabs&&!fullscreen&&CurrentFile!=null&&(e.PreviousSize.Width<780)!=(e.NewSize.Width<780))
+                    Dispatcher.BeginInvoke(DispatcherPriority.Loaded,()=>{if(IsVisible)RefreshTheme(true);});
                 if(IsQuick && !closing && !fullscreen && (e.PreviousSize.Width<655)!=(e.NewSize.Width<655))
                     Dispatcher.BeginInvoke(DispatcherPriority.Loaded,RefreshQuickHeader);
             }
@@ -117,6 +119,11 @@ internal sealed partial class Workspace : Window
         };
         AllowDrop=true;
         PreviewDragOver+=OnDrag;
+        PreviewDragLeave+=(_,e)=>{
+            var p=e.GetPosition(root);
+            if(!new Rect(root.RenderSize).Contains(p))ClearDrop();
+        };
+        Deactivated+=(_,_)=>ClearDrop();
         PreviewDrop+=OnDrop;
         PreviewKeyDown+=Keys;
 
@@ -237,8 +244,13 @@ internal sealed partial class Workspace : Window
     void OnDrag(object sender,DragEventArgs e)
     {
         if(IsQuick||settings!=null)return;
-        if(dragging!=null&&e.Data.GetDataPresent(DragId))e.Effects=DragDropEffects.Move;
-        else if(e.Data.GetDataPresent(DataFormats.FileDrop))e.Effects=DragDropEffects.Copy;
+        if(dragging!=null&&e.Data.GetDataPresent(DragId)){
+            e.Effects=DragDropEffects.Move;
+            LocateDrop(e.GetPosition(root),true);
+        }else if(e.Data.GetDataPresent(DataFormats.FileDrop)){
+            e.Effects=DragDropEffects.Copy;
+            ShowFileDrop();
+        }
         else return;
         e.Handled=true;
     }
@@ -246,17 +258,12 @@ internal sealed partial class Workspace : Window
     {
         if(IsQuick||settings!=null)return;
         if(dragging is {} d&&e.Data.GetDataPresent(DragId)){
-            int index=-1;
-            foreach(var pair in tabBodies){
-                var p=e.GetPosition(pair.Value);
-                if(p.X<0||p.X>pair.Value.ActualWidth||p.Y<0||p.Y>pair.Value.ActualHeight)continue;
-                var after=tabs?.Orientation==Orientation.Vertical?p.Y>pair.Value.ActualHeight/2:p.X>pair.Value.ActualWidth/2;
-                index=Documents.IndexOf(pair.Key)+(after?1:0);break;
-            }
+            int index=LocateDrop(e.GetPosition(root),false);
+            ClearDrop();
             e.Effects=DragDropEffects.Move;e.Handled=true;
             Dispatcher.BeginInvoke(()=>MoveHere(d,index));
         }else if(e.Data.GetData(DataFormats.FileDrop) is string[] paths){
-            e.Handled=true;App.Open(paths,this);
+            ClearDrop();e.Handled=true;App.Open(paths,this);
         }
     }
 
@@ -264,6 +271,7 @@ internal sealed partial class Workspace : Window
     {
         Point? start=null;
         tab.PreviewMouseLeftButtonDown+=(_,e)=>{start=e.GetPosition(tab);};
+        tab.MouseLeftButtonDown+=(_,e)=>e.Handled=true;
         tab.MouseLeftButtonUp+=(_,_)=>{if(start!=null)Select(d);start=null;};
         tab.MouseDown+=(_,e)=>{if(e.ChangedButton==MouseButton.Middle){e.Handled=true;CloseFile(d);}};
         tab.MouseMove+=(_,e)=>{
@@ -281,7 +289,10 @@ internal sealed partial class Workspace : Window
                     if(target!=null)target.MoveHere(d);
                     else Detach(d,true);
                 }
-            }finally{dragging=null;tab.QueryContinueDrag-=Continue;}
+            }finally{
+                dragging=null;tab.QueryContinueDrag-=Continue;
+                foreach(var window in App.Editors)window.ClearDrop();
+            }
         };
     }
 

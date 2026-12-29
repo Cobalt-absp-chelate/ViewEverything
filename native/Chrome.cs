@@ -38,6 +38,7 @@ internal sealed partial class Workspace
         foreach(var lens in lenses)lens.Clarity=App.Settings.transparency/100d;
         if(!rebuild)return;
         ReleaseCommands();
+        ClearDrop();
         root.Children.Clear();scene.Children.Clear();shell.Children.Clear();lenses.Clear();overlay.Children.Clear();
         if(host.Parent is Panel parent)parent.Children.Remove(host);
         root.Children.Add(scene);root.Children.Add(shell);root.Children.Add(overlay);
@@ -46,7 +47,7 @@ internal sealed partial class Workspace
         shell.RowDefinitions.Clear();shell.ColumnDefinitions.Clear();
         tabs=null;tabScroll=null;heading=null;tabBodies.Clear();
         var loaded=CurrentFile!=null;
-        bool side=loaded&&VerticalTabs&&!sidebarHidden&&App.Settings.sidebar&&!fullscreen;
+        bool side=loaded&&VerticalTabs&&!sidebarHidden&&App.Settings.sidebar&&!fullscreen && (ActualWidth>0?ActualWidth:Width)>=780;
         var top=fullscreen?0:Theme.Glass?56:Theme.Fluent?46:48;
         var under=loaded&&!IsQuick&&!fullscreen&&(Theme.Glass||VerticalTabs&&!side)&&Documents.Count>1?39:0;
         var immersive=Theme.Glass&&CurrentFile?.View is IReadingSurface;
@@ -176,7 +177,8 @@ internal sealed partial class Workspace
             bar.Children.Add(strip);
         }else {
             if(CurrentFile!=null&&!IsQuick&&!Theme.Fluent){
-                var nav=Bare("\uE700",Theme.Glass?"所有标签页":"显示或隐藏文件列表",()=>{if(Theme.Glass)ToggleGallery();else{sidebarHidden=!sidebarHidden;RefreshTheme(true);}});
+                bool gallery=Theme.Glass||ActualWidth<780||!App.Settings.sidebar;
+                var nav=Bare(gallery?"\uE80A":"\uE89E",gallery?"所有标签页":"显示或隐藏文件列表",()=>{if(gallery)ToggleGallery();else{sidebarHidden=!sidebarHidden;RefreshTheme(true);}});
                 var n=Lens(nav);n.VerticalAlignment=VerticalAlignment.Center;n.Margin=new Thickness(0,0,10,0);
                 DockChild(bar,n,Dock.Left);
             }
@@ -210,6 +212,16 @@ internal sealed partial class Workspace
         tabs=new StackPanel{Orientation=vertical?Orientation.Vertical:Orientation.Horizontal};
         tabScroll=new ScrollViewer{Content=tabs,VerticalScrollBarVisibility=vertical?ScrollBarVisibility.Auto:ScrollBarVisibility.Disabled,
             HorizontalScrollBarVisibility=vertical?ScrollBarVisibility.Disabled:ScrollBarVisibility.Hidden,VerticalContentAlignment=VerticalAlignment.Center,Focusable=false};
+        var strip=tabScroll;
+        strip.SizeChanged+=(_,e)=>{
+            if (!e.WidthChanged || strip!=tabScroll || vertical || tabs==null || CurrentFile==null) return;
+            double itemWidth=Math.Clamp((strip.ActualWidth-42)/Math.Max(1,Documents.Count)-2,116,Theme.Fluent?174:225);
+            foreach(var tab in tabBodies.Values) tab.Width=itemWidth;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (strip==tabScroll && CurrentFile!=null && tabBodies.TryGetValue(CurrentFile,out var active)) active.BringIntoView();
+            });
+        };
         if(!vertical)tabScroll.PreviewMouseWheel+=(_,e)=>{tabScroll?.ScrollToHorizontalOffset(tabScroll.HorizontalOffset-e.Delta);e.Handled=true;};
         return tabScroll;
     }
@@ -221,10 +233,13 @@ internal sealed partial class Workspace
         tabs.Children.Clear();tabBodies.Clear();
         foreach(var d in Documents){
             var selected=d==CurrentFile;
-            var box=new Border{Height=VerticalTabs?(App.Settings.compact?34:41):34,CornerRadius=Theme.Fluent?new CornerRadius(8,8,0,0):new CornerRadius(Theme.Glass?15:6),
-                Margin=VerticalTabs?new Thickness(0,1,0,3):new Thickness(1,0,1,0),ToolTip=d.Path,
+            var box=new Border{Height=tabs.Orientation==Orientation.Vertical?(App.Settings.compact?34:41):34,CornerRadius=Theme.Fluent?new CornerRadius(8,8,0,0):new CornerRadius(Theme.Glass?15:6),
+                Margin=tabs.Orientation==Orientation.Vertical?new Thickness(0,1,0,3):new Thickness(1,0,1,0),ToolTip=d.Path,
                 Background=selected?Theme.Brush(Theme.Glass?"Selection":"Panel"):Brushes.Transparent};
-            if(tabs.Orientation==Orientation.Horizontal){box.Width=Theme.Fluent?174:Math.Clamp((ActualWidth-45)/Documents.Count,130,235);}
+            if(tabs.Orientation==Orientation.Horizontal){
+                var room=(tabScroll?.ActualWidth>0?tabScroll.ActualWidth:ActualWidth)-42;
+                box.Width=Math.Clamp(room/Documents.Count-2,116,Theme.Fluent?174:225);
+            }
             tabBodies[d]=box;
             var row=new DockPanel{Margin=new Thickness(10,0,4,0)};
             var close=Bare("\uE8BB","关闭标签  Ctrl+W",()=>CloseFile(d));close.Content=Ui.Glyph("\uE8BB",10);
@@ -256,6 +271,18 @@ internal sealed partial class Workspace
     static void Entry(ContextMenu menu,string label,Action action,string hint="",bool enabled=true)
     {
         var item=new MenuItem{Header=label,InputGestureText=hint,IsEnabled=enabled};
+        var glyph=label switch{
+            "打开文件…"=>"\uE8E5","新建窗口" or "移至新窗口" or "在新窗口中打开…"=>"\uE8A7",
+            "合并所有窗口"=>"\uE8FD","全屏"=>"\uE740","设置…"=>"\uE713",
+            "关闭文件" or "关闭" or "关闭其他标签"=>"\uE8BB","退出 ViewEverything"=>"\uE7E8",
+            "在文件夹中显示"=>"\uE8B7","所有标签页" or "索引表"=>"\uE80A",
+            "复制路径" or "复制文件"=>"\uE8C8","另存副本…"=>"\uE792",
+            "识别文字"=>"\uE8D2","自动播放"=>"\uE768","暂停播放"=>"\uE769",
+            "修剪"=>"\uE8A7","编辑与标记"=>"\uE70F","结束编辑"=>"\uE73E",
+            "向左旋转" or "向右旋转"=>"\uE7AD","共享" or "通过 Windows 共享…" or "共享原文件…"=>"\uE72D",
+            _=>null
+        };
+        if(glyph!=null)item.Icon=EditorSymbols.Icon(label,glyph,15);
         item.Click+=(_,_)=>action();menu.Items.Add(item);
     }
     ContextMenu TabMenu(Document d){

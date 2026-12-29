@@ -32,6 +32,7 @@ internal sealed partial class Workspace
     readonly System.Diagnostics.Stopwatch frameClock=new();
     Drawing.Rectangle animationStart,animationEnd;
     int duration;
+    readonly DispatcherTimer frameDeadline = new(DispatcherPriority.Input);
     double MonitorScale=>hwnd==0?1:Math.Max(1,GetDpiForWindow(hwnd)/96d);
     internal Drawing.Rectangle PixelBounds
     {
@@ -43,6 +44,7 @@ internal sealed partial class Workspace
     void SetupFrame()
     {
         hwnd=new WindowInteropHelper(this).Handle;
+        frameDeadline.Tick+=GeometryFrame;
         HwndSource.FromHwnd(hwnd)?.AddHook(FrameMessages);
         int radius=2;
         DwmSetWindowAttribute(hwnd,33,ref radius,4);
@@ -154,6 +156,9 @@ internal sealed partial class Workspace
         animationStart=PixelBounds;animationEnd=target;duration=Theme.Motion?ms:0;
         frameClock.Restart();
         animating=true;
+        // Occluded windows may stop receiving compositor callbacks entirely.
+        frameDeadline.Interval=TimeSpan.FromMilliseconds(duration+45);
+        frameDeadline.Start();
         CompositionTarget.Rendering+=GeometryFrame;
         GeometryFrame(null,EventArgs.Empty);
     }
@@ -174,6 +179,7 @@ internal sealed partial class Workspace
     void StopGeometry()
     {
         if(!animating)return;
+        frameDeadline.Stop();
         animating=false;CompositionTarget.Rendering-=GeometryFrame;frameClock.Stop();
     }
 }

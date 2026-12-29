@@ -66,14 +66,18 @@ internal sealed partial class Workspace
         var choices=new UniformGrid{Columns=3,Rows=1};panel.Children.Add(choices);
         foreach(var (key,label) in new[]{("minimal","雾岚"),("liquid","液态玻璃"),("windows","Windows")}){
             var layout=new StackPanel();
-            var sample=new Grid{Height=73,Background=Theme.Paint(key=="windows"?"#E3EAF4":key=="liquid"?"#86C3DA":"#D9E4DE"),ClipToBounds=true};
-            if(key=="liquid")sample.Background=Theme.Paint("#EBEFF2");
-            sample.Children.Add(new Border{Margin=key switch{"minimal"=>new Thickness(41,8,8,8),"liquid"=>new Thickness(7,25,7,6),_=>new Thickness(5,19,5,4)},Background=Theme.Paint(key=="liquid"?"#99FFFFFF":"#FAFFFFFF"),CornerRadius=new CornerRadius(key=="liquid"?8:3)});
-            sample.Children.Add(new Border{Background=Theme.Paint("#EAFFFFFF"),Width=key=="minimal"?22:49,Height=key=="minimal"?55:11,Margin=new Thickness(8,6,0,0),HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top,CornerRadius=new CornerRadius(key=="liquid"?6:2)});
-            layout.Children.Add(sample);
-            var name=Ui.Label(label,14,prefs.theme==key?FontWeights.SemiBold:FontWeights.Normal);name.Margin=new Thickness(4,6,0,1);
-            if(key==prefs.theme)name.Foreground=Theme.Brush("Accent");layout.Children.Add(name);
+            layout.Children.Add(new ThemeThumbnail(key){Height=78});
+            var caption=new DockPanel{Margin=new Thickness(5,7,5,2)};
+            if(key==prefs.theme){
+                var mark=Ui.Glyph("\uE73E",14);mark.Foreground=Theme.Brush("Accent");
+                DockChild(caption,mark,Dock.Right);
+            }
+            var name=Ui.Label(label,14,prefs.theme==key?FontWeights.SemiBold:FontWeights.Normal);
+            if(key==prefs.theme)name.Foreground=Theme.Brush("Accent");
+            caption.Children.Add(name);
+            layout.Children.Add(caption);
             var button=Ui.Action("",()=>App.Update(App.Settings with {theme=key}));
+            System.Windows.Automation.AutomationProperties.SetName(button,label);
             button.SetResourceReference(StyleProperty,"Plain");button.Content=layout;button.Padding=new Thickness(5);button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
             button.BorderThickness=new Thickness(1.5);button.BorderBrush=Theme.Brush(key==prefs.theme?"Accent":"Line");
             choices.Children.Add(button);
@@ -81,6 +85,7 @@ internal sealed partial class Workspace
         if(Theme.Glass){
             var row=Row();var value=Ui.Label(prefs.transparency+"%");value.Width=45;value.TextAlignment=TextAlignment.Right;
             var slider=new Slider{Minimum=0,Maximum=100,Width=164,Value=prefs.transparency,TickFrequency=1,IsSnapToTickEnabled=true};
+            System.Windows.Automation.AutomationProperties.SetName(slider,"玻璃透明度");
             slider.ValueChanged+=(_,_)=>{value.Text=$"{slider.Value:0}%";foreach(var lens in lenses)lens.Clarity=slider.Value/100;};
             void Commit(){if((int)slider.Value!=App.Settings.transparency)App.Update(App.Settings with {transparency=(int)slider.Value});}
             slider.PreviewMouseLeftButtonUp+=(_,_)=>Commit();slider.KeyUp+=(_,_)=>Commit();slider.LostKeyboardFocus+=(_,_)=>Commit();

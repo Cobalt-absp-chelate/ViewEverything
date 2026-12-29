@@ -11,14 +11,20 @@ namespace ViewEverything.Native;
 internal sealed partial class Workspace
 {
     Border? commandHost;
+    CommandRail? rail;
+    double chromeHeight;
     FrameworkElement? commandIsland;
     Border? scrollEdge;
     double islandTop,tabOffset;
     bool inlineCommands;
     void ArrangeCommands()
     {
-        if(commandIsland==null||!Theme.Glass||fullscreen)return;
+        if(commandIsland==null||fullscreen)return;
         var width=ActualWidth>0?ActualWidth:Width;
+        if(!Theme.Glass){
+            if(activeReader is ImageView standardImage)standardImage.FitCommands(width-host.Margin.Left-24);
+            return;
+        }
         double left=IsQuick?235:287, right=IsQuick?402:193;
         var available=width-left-right;
         var natural=CurrentFile?.View switch{
@@ -29,6 +35,7 @@ internal sealed partial class Workspace
             TextView=>435, _=>520
         };
         inlineCommands=available>=natural && commandIsland.ActualHeight<=60;
+        if(activeReader is ImageView image)image.FitCommands(inlineCommands?available-8:width-38);
         islandTop=inlineCommands?7:56+tabOffset;
         commandIsland.Margin=inlineCommands?new Thickness(left,islandTop,right,0):new Thickness(15,islandTop,15,0);
         if(heading!=null)heading.MaxWidth=inlineCommands?155:double.PositiveInfinity;
@@ -41,6 +48,7 @@ internal sealed partial class Workspace
         reader.PageSizeAvailable-=PageSizeChanged;
         if(commandIsland!=null)commandIsland.SizeChanged-=CommandHeightChanged;
         if(commandHost!=null){
+            rail?.Detach();rail=null;
             commandHost.Child=null;
             reader.SetCommandBarHosted(false);
             reader.SetTopInset(0);
@@ -53,16 +61,29 @@ internal sealed partial class Workspace
         if(CurrentFile?.View is not IReadingSurface reader)return;
         activeReader=reader;
         if(IsQuick)reader.PageSizeAvailable+=PageSizeChanged;
-        if(!Theme.Glass||fullscreen)return;
+        if(fullscreen)return;
         reader.SetCommandBarHosted(true);
         var toolbar=reader.CommandBar;
-        islandTop=top;
-        commandHost=new Border{Child=toolbar,Padding=new Thickness(4,0,4,0)};
-        commandIsland=Lens(commandHost,24);
-        commandIsland.HorizontalAlignment=HorizontalAlignment.Center;
+        islandTop=chromeHeight=top;
+        FrameworkElement content=reader is PdfView ? toolbar : (rail=new CommandRail(toolbar));
+        commandHost=new Border{Child=content,Padding=new Thickness(4,0,4,0)};
+        if(Theme.Glass){
+            if(reader is PdfView)toolbar.Resources[typeof(Button)]=Application.Current.FindResource("GlassCommand");
+            commandIsland=Lens(commandHost,24);
+            commandIsland.HorizontalAlignment=HorizontalAlignment.Center;
+            commandIsland.Margin=new Thickness(14,top,14,0);
+            ArrangeCommands();
+        }else{
+            commandIsland=commandHost;
+            ArrangeCommands();
+            commandHost.SetResourceReference(Border.BackgroundProperty,"Panel");
+            commandHost.SetResourceReference(Border.BorderBrushProperty,"Line");
+            commandHost.BorderThickness=new Thickness(0,0,0,1);
+            commandHost.Padding=new Thickness(Theme.Fluent?10:12,3,8,3);
+            commandHost.Margin=new Thickness(host.Margin.Left,top,0,0);
+            if(reader is PdfView)toolbar.Resources[typeof(Button)]=Application.Current.FindResource(Theme.Fluent?"FluentCommand":"MistCommand");
+        }
         commandIsland.VerticalAlignment=VerticalAlignment.Top;
-        commandIsland.Margin=new Thickness(14,top,14,0);
-        ArrangeCommands();
         commandIsland.SizeChanged+=CommandHeightChanged;
         shell.Children.Add(commandIsland);
         SetSafeArea(42);
@@ -70,11 +91,15 @@ internal sealed partial class Workspace
     void CommandHeightChanged(object sender,SizeChangedEventArgs args)
     {
         if(!ReferenceEquals(sender,commandIsland))return;
-        if(inlineCommands&&args.NewSize.Height>60)ArrangeCommands();
+        if(Theme.Glass&&inlineCommands&&args.NewSize.Height>60)ArrangeCommands();
         SetSafeArea(args.NewSize.Height);
     }
     void SetSafeArea(double height)
     {
+        if(!Theme.Glass){
+            host.Margin=new Thickness(host.Margin.Left,chromeHeight+height,0,0);
+            return;
+        }
         var top=inlineCommands?56+tabOffset:islandTop+(height>0?height+7:0);
         activeReader?.SetTopInset(top);
         if(scrollEdge!=null)scrollEdge.Height=top+16;

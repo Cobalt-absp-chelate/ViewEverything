@@ -41,6 +41,32 @@ public sealed partial class ImageView : UserControl, IDocumentView
     private readonly Button infoButton;
     private readonly Button markupButton;
     private readonly Button moreButton;
+    private Button? adjustments;
+    private Button? actualSize;
+    private bool condensed;
+    private double availableCommandsWidth;
+    internal void FitCommands(double width)
+    {
+        if (preview || width <= 0) return;
+        availableCommandsWidth=width;
+        double space = width - (frameTools.Visibility == Visibility.Visible ? 108 : 0);
+        bool compact = space < 617;
+        if (compact != condensed)
+        {
+            condensed = compact;
+            foreach (var button in new[] { markupButton, saveButton })
+            {
+                if (button.Content is StackPanel group && group.Children.Count > 1)
+                    group.Children[1].Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                button.Padding = compact ? new Thickness(0) : new Thickness(8,3,8,3);
+                button.Width = compact ? 32 : double.NaN;
+            }
+        }
+        infoButton.Visibility = space < 552 ? Visibility.Collapsed : Visibility.Visible;
+        if (actualSize != null) actualSize.Visibility = space < 514 ? Visibility.Collapsed : Visibility.Visible;
+        if (adjustments != null) adjustments.Visibility = space < 476 ? Visibility.Collapsed : Visibility.Visible;
+        undoButton.Visibility = redoButton.Visibility = space < 440 ? Visibility.Collapsed : Visibility.Visible;
+    }
     private ImageRaster.Loaded? document;
     private bool disposed;
     private bool busy;
@@ -82,7 +108,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
             Icon("\uE71F", "缩小", () => StepImageZoom(-1), tooltip: "缩小　Ctrl+−"),
             Icon("\uE8A3", "放大", () => StepImageZoom(1), tooltip: "放大　Ctrl++"),
             Icon("\uE9A6", "适应窗口", FitImage, tooltip: "适应窗口　Ctrl+0"),
-            Command("实际像素", ActualImagePixels, "1:1", "实际像素　Ctrl+1")));
+            actualSize = Command("实际像素", ActualImagePixels, "1:1", "实际像素　Ctrl+1")));
         prevButton = Icon("\uE76B", "上一帧", () => SetFrame(frame - 1));
         nextButton = Icon("\uE76C", "下一帧", () => SetFrame(frame + 1));
         playButton = Icon("\uE768", "播放动画", TogglePlayback);
@@ -108,7 +134,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
         {
             var rotate = Icon("\uE7AD", "向右旋转", () => Transform(new RotateTransform(90)));
             var select = Icon("\uEF20", "创建裁剪选区", () => StartTool(ImageTool.Select, "拖动框选后按 Enter 裁剪。"));
-            var adjust = Icon("\uE9E9", "调整色彩", AdjustImage);
+            var adjust = adjustments = Icon("\uE9E9", "调整色彩", AdjustImage);
             view.Children.Add(Divider());
             view.Children.Add(Group(undoButton, redoButton, rotate, select, cropButton, adjust));
             view.Children.Add(Divider());
@@ -614,7 +640,12 @@ public sealed partial class ImageView : UserControl, IDocumentView
         cropButton.IsEnabled = available && !canvas.Selection.IsEmpty;
         undoButton.IsEnabled = available && Edits?.CanUndo == true;
         redoButton.IsEnabled = available && Edits?.CanRedo == true;
-        frameTools.Visibility = !tiffMode && document?.Pictures.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        var framesVisible = !tiffMode && document?.Pictures.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        if(frameTools.Visibility!=framesVisible)
+        {
+            frameTools.Visibility=framesVisible;
+            FitCommands(availableCommandsWidth);
+        }
         prevButton.IsEnabled = !busy && !playback.IsEnabled && frame > 0;
         nextButton.IsEnabled = !busy && !playback.IsEnabled && frame + 1 < document?.Pictures.Count;
         playButton.Visibility = document?.Animated == true ? Visibility.Visible : Visibility.Collapsed;
@@ -741,13 +772,13 @@ public sealed partial class ImageView : UserControl, IDocumentView
         button.MinHeight = 30;
         if (label is null)
         {
-            button.Content = Glyph(glyph);
+            button.Content = EditorSymbols.Icon(name,glyph);
             button.Width = 32;
             button.Padding = new Thickness(0);
         }
         else
         {
-            button.Content = Group(Glyph(glyph),
+            button.Content = Group(EditorSymbols.Icon(name,glyph),
                 new TextBlock { Text = label, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         }
         return button;

@@ -733,7 +733,7 @@ internal sealed class MediaView : ToolbarDocument
 
     private static void SetIcon(Button button, string glyph, string label)
     {
-        button.Content = Ui.Glyph(glyph, 16);
+        button.Content = EditorSymbols.Icon(label,glyph);
         button.ToolTip = label;
         AutomationProperties.SetName(button, label);
         button.Padding = new Thickness(8, 5, 8, 5);

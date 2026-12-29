@@ -100,7 +100,7 @@ internal static class Ui
     internal static Button Icon(string glyph,string label,Action action)
     {
         var b=Action("",action,label);
-        b.Content=Glyph(glyph);
+        b.Content=EditorSymbols.Icon(label,glyph);
         b.Width=34;b.Height=32;b.MinWidth=0;b.Padding=new Thickness(0);
         System.Windows.Automation.AutomationProperties.SetName(b,label);
         Commands.Tooltip(b);

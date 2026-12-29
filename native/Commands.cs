@@ -20,7 +20,7 @@ internal static class Commands
             "当前表 CSV"=>"\uE896","撤销"=>"\uE7A7","重做"=>"\uE7A6",
             "提取所选…"=>"\uE896","复制路径"=>"\uE8C8",
             "复位"=>"\uE777","自动旋转"=>"\uE7AD","导出视图"=>"\uEB9F","导出模型"=>"\uE74E",
-            "上一段"=>"\uE70E","下一段"=>"\uE70D",_=>null
+            _=>null
         };
         if(glyph==null)return Ui.Action(label,execute,hint);
         var text=label switch{"A+"=>"放大","A−"=>"缩小","换行"=>"自动换行",_=>label};
