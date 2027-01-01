@@ -226,6 +226,7 @@ internal sealed partial class Workspace : Window
     {
         if(!Confirm(d))return;
         Remove(d,false);d.Dispose();
+        if(Documents.Count==0)App.ReleaseWhenIdle();
     }
     void Remove(Document d,bool transfer)
     {

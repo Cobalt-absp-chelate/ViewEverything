@@ -737,6 +737,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
         StopTiffWheel();
         FinishTiffPan();
         ReleaseTiffWindow();
+        singleCanvas.ReleasePixels();
         tiffPages.ClearPages();
         lifetime.Cancel();
         lifetime.Dispose();

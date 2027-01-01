@@ -40,7 +40,7 @@ internal sealed partial class ModelView:PrintDocument
     bool showingPath;
     internal bool DisplayingToolpath=>showingPath;
     static readonly SemaphoreSlim Imports=new(1,1);
-    record Piece(string Name,MeshGeometry3D Geometry,Material Surface);
+    record Piece(string Name,MeshGeometry3D Geometry,Material Surface,Vector3D Offset=default);
 
     internal ModelView(string path,bool preview,string detectedExtension):base(path,preview)
     {
@@ -107,7 +107,10 @@ internal sealed partial class ModelView:PrintDocument
         for(int i=0;i<meshes.Count;i++){
             if(selected>=0&&i!=selected)continue;
             var part=meshes[i];var material=assigned.GetValueOrDefault(i,part.Surface);
-            model.Children.Add(new GeometryModel3D(part.Geometry,material){BackMaterial=material});
+            var node=new GeometryModel3D(part.Geometry,material){BackMaterial=material};
+            if(part.Offset!=default)node.Transform=new TranslateTransform3D(part.Offset);
+            node.Freeze();
+            model.Children.Add(node);
             count+=part.Geometry.TriangleIndices.Count/3;
         }
         if(model.Children.Count==0)return;
@@ -225,7 +228,7 @@ internal sealed partial class ModelView:PrintDocument
             foreach(var piece in chosen){
                 writer.WriteLine("o "+piece.Name.Replace('\n',' ').Replace('\r',' '));
                 foreach(var pt in piece.Geometry.Positions){
-                    var v=rotation.Transform(pt-origin)+origin;
+                    var v=rotation.Transform(pt+piece.Offset-origin)+origin;
                     writer.WriteLine(FormattableString.Invariant($"v {v.X:R} {v.Y:R} {v.Z:R}"));
                 }
                 var indices=piece.Geometry.TriangleIndices;

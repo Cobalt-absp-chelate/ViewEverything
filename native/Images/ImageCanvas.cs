@@ -194,6 +194,14 @@ internal sealed class ImageCanvas : FrameworkElement
         RefreshCursor();
     }
 
+    internal void ReleasePixels()
+    {
+        bitmap=null;
+        marks=Array.Empty<ImageMark>();
+        movingMark=null;
+        InvalidateVisual();
+    }
+
     internal void UsePageLayout()
     {
         pageLayout = true;

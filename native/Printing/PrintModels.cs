@@ -14,12 +14,6 @@ namespace ViewEverything.Native;
 internal sealed partial class ModelView
 {
     private const int FaceBudget=2_000_000;
-    private static Piece Part(string name,MeshGeometry3D geometry,CancellationToken token,string? rgb=null,bool mirrored=false)
-    {
-        geometry=BuildNormals(geometry,token,mirrored);
-        geometry.Freeze();
-        return new Piece(name,geometry,Surface(Theme.Paint(rgb??"#82A9BF")));
-    }
     private static Piece? BinaryStl(string path,CancellationToken token)
     {
         using var input=File.OpenRead(path);
@@ -42,7 +36,9 @@ internal sealed partial class ModelView
                 points.Add(new Point3D(x,y,z));
             }
         }
-        var piece=Part(Path.GetFileNameWithoutExtension(path),new MeshGeometry3D{Positions=points},token);
+        var geometry=WithNormals(new MeshGeometry3D{Positions=points},token);
+        geometry.Freeze();
+        var piece=new Piece(Path.GetFileNameWithoutExtension(path),geometry,Surface(Theme.Paint("#82A9BF")));
         if(piece.Geometry.TriangleIndices.Count==0)throw new InvalidDataException("STL 文件缺少有效三角面。");
         return piece;
     }
@@ -100,6 +96,8 @@ internal sealed partial class ModelView
             foreach(var key in models.Keys.Where(k=>k.Item1==root))
                 build.Add(new(key.Item1,key.Item2,Matrix3D.Identity));
         var result=new List<Piece>();
+        var shared=new Dictionary<(PartData,Matrix3D),MeshGeometry3D>();
+        var materials=new Dictionary<string,System.Windows.Media.Media3D.Material>(StringComparer.OrdinalIgnoreCase);
         int visits=0,faces=0,points=0;
         var seen=new Dictionary<string,int>();
         foreach(var item in build){
@@ -119,19 +117,30 @@ internal sealed partial class ModelView
             if(part.Faces.Count!=0){
                 if((faces+=part.Faces.Count/3)>FaceBudget || (points+=part.Points.Count)>FaceBudget*3)
                     throw new InvalidDataException("模型面数超出预览范围。");
-                Point3DCollection positions=part.Points;
-                if(!transform.IsIdentity){
-                    positions=new Point3DCollection(part.Points.Count);
-                    foreach(var original in part.Points){
-                        if((positions.Count&2047)==0)token.ThrowIfCancellationRequested();
-                        var v=transform.Transform(original);
-                        if(!double.IsFinite(v.X+v.Y+v.Z))throw new InvalidDataException("模型变换无效。");
-                        positions.Add(v);
+                // Translation neither changes normals nor needs another vertex buffer.
+                var offset=new Vector3D(transform.OffsetX,transform.OffsetY,transform.OffsetZ);
+                if(!double.IsFinite(offset.X+offset.Y+offset.Z))throw new InvalidDataException("模型偏移无效。");
+                var linear=transform;
+                linear.OffsetX=linear.OffsetY=linear.OffsetZ=0;
+                if(!shared.TryGetValue((part,linear),out var geometry)){
+                    var positions=part.Points;
+                    if(!linear.IsIdentity){
+                        positions=new Point3DCollection(part.Points.Count);
+                        foreach(var original in part.Points){
+                            if((positions.Count&2047)==0)token.ThrowIfCancellationRequested();
+                            positions.Add(linear.Transform(original));
+                        }
                     }
+                    geometry=BuildNormals(new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces},token,linear.Determinant<0);
+                    geometry.Freeze();
+                    shared.Add((part,linear),geometry);
                 }
-                var piece=Part(project?.Names.GetValueOrDefault(objectId)??part.Name,
-                    new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces},token,project?.Colors.GetValueOrDefault(objectId),transform.Determinant<0);
-                if(piece.Geometry.TriangleIndices.Count!=0)result.Add(piece);
+                if(geometry.TriangleIndices.Count!=0){
+                    var color=project?.Colors.GetValueOrDefault(objectId)??"#82A9BF";
+                    if(!materials.TryGetValue(color,out var material))
+                        materials.Add(color,material=Surface(Theme.Paint(color)));
+                    result.Add(new Piece(project?.Names.GetValueOrDefault(objectId)??part.Name,geometry,material,offset));
+                }
             }
             foreach(var instance in part.Components)Expand(instance,transform,depth+1,objectId);
         }

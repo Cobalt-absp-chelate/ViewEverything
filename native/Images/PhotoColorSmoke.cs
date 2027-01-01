@@ -34,6 +34,13 @@ internal static class PhotoColorSmoke
             check(neutral && ramp[0]==0 && ramp[^4]>245,"HDR to SDR neutral ramp "+transfer);
         }
 
+        // A frozen WIC copy must remain independent after the decoder stream closes.
+        var original=System.Windows.Media.Imaging.BitmapSource.Create(2,1,96,96,System.Windows.Media.PixelFormats.Bgra32,null,
+            new byte[]{1,2,3,0,4,5,6,255},8);
+        var copied=ImageRaster.Copy(original,System.Windows.Media.PixelFormats.Bgra32);
+        var probe=new byte[8];
+        copied.CopyPixels(probe,8,0);
+        check(copied.IsFrozen && probe.AsSpan().SequenceEqual(new byte[]{1,2,3,0,4,5,6,255}),"lossless BGRA and alpha");
         string path=Path.Combine(folder,"tagged-srgb.tiff");
         using(var source=new MagickImage(new MagickColor("#bd7954"),8,8))
         {

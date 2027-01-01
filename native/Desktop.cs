@@ -42,7 +42,35 @@ internal sealed class Desktop : Application
     readonly CancellationTokenSource stop=new();
     Forms.NotifyIcon? tray;
     Peek? peek;
-    bool exiting;
+    bool exiting,themeReady;
+    DispatcherTimer? idleRelease;
+
+    void PrepareWindow()
+    {
+        idleRelease?.Stop();
+        if(themeReady)return;
+        Theme.Apply(Settings);
+        themeReady=true;
+    }
+
+    bool HasReaders=>Quick!=null || pendingPreview!=null || Editors.Any(window=>window.Documents.Count>0);
+
+    internal void ReleaseWhenIdle()
+    {
+        if(exiting || HasReaders)return;
+        if(idleRelease==null){
+            idleRelease=new DispatcherTimer(DispatcherPriority.ApplicationIdle){Interval=TimeSpan.FromMilliseconds(1200)};
+            idleRelease.Tick+=(_,_)=>{
+                idleRelease.Stop();
+                if(exiting || HasReaders)return;
+                // After the last reader closes, return its large managed buffers
+                // and allow WIC / Direct3D finalizers to release their resources.
+                GC.Collect(GC.MaxGeneration,GCCollectionMode.Aggressive,true,true);
+            };
+        }
+        idleRelease.Stop();
+        idleRelease.Start();
+    }
 
     [STAThread]
     static void Main(string[] args)
@@ -79,9 +107,13 @@ internal sealed class Desktop : Application
             if(Settings.remember&&File.Exists(RecentFile)) Recent.AddRange(JsonSerializer.Deserialize<string[]>(File.ReadAllText(RecentFile))??[]);
         } catch(Exception e) when(e is IOException or JsonException){ }
         if(background&&!Settings.enabled)Settings=Settings with {enabled=true};
-        Theme.Apply(Settings);
+        if(!background)PrepareWindow();
 #if DEBUG
-        if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
+        if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){
+            if(Environment.GetEnvironmentVariable("VE_MEMORY_TEST") is string samples)_=Smoke.Memory(this,folder,samples);
+            else _=Smoke.Run(this,folder);
+            return;
+        }
 #endif
         _=Listen();
         if(background)StartTray();
@@ -121,6 +153,7 @@ internal sealed class Desktop : Application
 
     internal Workspace NewWindow(bool openingFile=false)
     {
+        PrepareWindow();
         var window=new Workspace(false,openingFile);
         Editors.Add(window);
         ActiveEditor=window;
@@ -129,6 +162,7 @@ internal sealed class Desktop : Application
             Editors.Remove(window);
             if(ActiveEditor==window)ActiveEditor=Editors.LastOrDefault();
             if(!exiting&&Editors.Count==0&&!Settings.enabled)Shutdown();
+            else ReleaseWhenIdle();
         };
         return window;
     }
@@ -200,10 +234,12 @@ internal sealed class Desktop : Application
             return;
         }
         pendingPreview=null;
+        PrepareWindow();
         var window=Quick=new Workspace(true);
         window.Closed+=(_,_)=>{
             if(Quick!=window)return;
             Quick=null;
+            ReleaseWhenIdle();
             if(pendingPreview==null || exiting || Dispatcher.HasShutdownStarted)return;
             Dispatcher.BeginInvoke(DispatcherPriority.Background,()=>{
                 if(Quick!=null || pendingPreview is not {} next)return;
@@ -221,7 +257,7 @@ internal sealed class Desktop : Application
         Settings=next;
         if(!next.remember){Recent.Clear();PersistRecent();}
         if(!next.enabled){pendingPreview=null;Quick?.Dismiss();if(peek!=null&&Integration.Startup)Integration.SetStartup(false);}
-        if(redraw)Theme.Apply(next);
+        if(redraw && themeReady)Theme.Apply(next);
         foreach(var w in Editors.Append(Quick).OfType<Workspace>().ToArray())w.RefreshTheme(redraw);
         File.WriteAllText(Config,JsonSerializer.Serialize(next));
     }
@@ -237,6 +273,7 @@ internal sealed class Desktop : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        idleRelease?.Stop();
         stop.Cancel();
         peek?.Dispose();
         if(tray!=null){tray.Visible=false;tray.Dispose();}

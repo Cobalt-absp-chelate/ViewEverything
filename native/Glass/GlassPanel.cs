@@ -364,8 +364,10 @@ internal sealed class BackdropLayer : FrameworkElement
 
 internal sealed class GlassEffect : ShaderEffect
 {
-    private static readonly Lazy<PixelShader> HardwareShader = new(() => LoadShader("LiquidGlass.ps"));
-    private static readonly Lazy<PixelShader> FallbackShader = new(() => LoadShader("LiquidGlassFallback.ps"));
+    // A shared PixelShader keeps every ShaderEffect alive through its change handler.
+    // Share immutable bytecode only, so each window owns its event graph.
+    private static readonly Lazy<byte[]> HardwareShader = new(() => LoadShader("LiquidGlass.ps"));
+    private static readonly Lazy<byte[]> FallbackShader = new(() => LoadShader("LiquidGlassFallback.ps"));
     internal static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty(
         "Input", typeof(GlassEffect), 0, SamplingMode.Bilinear);
     internal static readonly DependencyProperty FrameProperty = DependencyProperty.Register(
@@ -383,7 +385,11 @@ internal sealed class GlassEffect : ShaderEffect
     private GlassEffect(bool hardware)
     {
         UsesHardware = hardware;
-        PixelShader = hardware ? HardwareShader.Value : FallbackShader.Value;
+        using var bytes = new System.IO.MemoryStream(hardware ? HardwareShader.Value : FallbackShader.Value, false);
+        var shader = new PixelShader();
+        shader.SetStreamSource(bytes);
+        shader.Freeze();
+        PixelShader = shader;
         UpdateShaderValue(InputProperty);
         UpdateShaderValue(FrameProperty);
         UpdateShaderValue(ClarityProperty);
@@ -405,13 +411,12 @@ internal sealed class GlassEffect : ShaderEffect
         }
     }
 
-    private static PixelShader LoadShader(string name)
+    private static byte[] LoadShader(string name)
     {
         using var resource = typeof(GlassEffect).Assembly.GetManifestResourceStream("ViewEverything.Native.Glass." + name)
             ?? throw new InvalidOperationException($"Embedded shader {name} was not found.");
-        var shader = new PixelShader();
-        shader.SetStreamSource(resource);
-        shader.Freeze();
-        return shader;
+        var bytes = new byte[resource.Length];
+        resource.ReadExactly(bytes);
+        return bytes;
     }
 }

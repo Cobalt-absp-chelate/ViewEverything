@@ -78,6 +78,12 @@ internal static partial class Smoke
                 """);
         }
         check(ModelView.TestModel(package)==(1,5d,0),"3MF external meshes and nested transforms");
+        var copies=Path.Combine(folder,"copies.3mf");
+        using(var zip=new ZipArchive(File.Create(copies),ZipArchiveMode.Create)){
+            Write(zip,"3D/3dmodel.model","<model><resources><object id='1'><mesh><vertices><vertex x='0' y='0' z='0'/><vertex x='1' y='0' z='0'/><vertex x='0' y='1' z='0'/></vertices><triangles><triangle v1='0' v2='1' v3='2'/></triangles></mesh></object></resources><build>"+
+                string.Concat(Enumerable.Range(0,100).Select(i=>$"<item objectid='1' transform='1 0 0 0 1 0 0 0 1 {i} 0 0'/>"))+"</build></model>");
+        }
+        ModelView.TestCopies(copies,check);
         var plate=Path.Combine(folder,"plate.gcode.3mf");
         using(var archive=new ZipArchive(File.Create(plate),ZipArchiveMode.Create))
             Write(archive,"Metadata/plate_1.gcode",commands);
@@ -154,6 +160,13 @@ internal sealed partial class ModelView
     internal bool TestPlateReady=>showingPath && plateJob==null && Layout.Children.Count>0 && Layout.Children[^1] is not TextBlock;
     internal bool TestProjectMesh=>!showingPath && meshes.Count>0 && plateJob==null;
     internal bool TestPlateImage=>plateJob==null && Layout.Children.OfType<Image>().Any(i=>i.Source!=null);
+    internal static void TestCopies(string path,Action<bool,string> check)
+    {
+        var parts=ReadPackage(path,".3mf",CancellationToken.None);
+        check(parts.Count==100 && parts.All(p=>ReferenceEquals(p.Geometry,parts[0].Geometry)) &&
+            parts.Select(p=>p.Offset.X).SequenceEqual(Enumerable.Range(0,100).Select(i=>(double)i)),"100 translated instances share one mesh");
+    }
+
     internal static void TestProject(string path,Action<bool,string> check)
     {
         var token=CancellationToken.None;
@@ -179,7 +192,7 @@ internal sealed partial class ModelView
             var value=ReadProjectItem(path,project,project.Items[0],CancellationToken.None);
             if(value is Toolpath toolpath)return (0,0d,toolpath.Layers.Count);
             var model=(System.Collections.Generic.List<Piece>)value;
-            return (model.Count,model[0].Geometry.Positions[0].X,0);
+            return (model.Count,(model[0].Geometry.Positions[0]+model[0].Offset).X,0);
         }
         var pieces=Load(path,type,CancellationToken.None);
         return (pieces.Count,pieces.Count>0?pieces[0].Geometry.Positions[0].X:0,0);

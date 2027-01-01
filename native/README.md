@@ -34,3 +34,20 @@ try {
 ## 打印工程
 
 3MF 阅读器根据 [Bambu Studio 的工程格式](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/Format/bbs_3mf.cpp)读取模型组件、实例变换、打印盘配置和耗材颜色。可使用[官方校准工程](https://github.com/bambulab/BambuStudio/tree/master/resources/calib)检查对象位置与配色。
+
+## 内存回归测试
+
+使用 Debug 构建。在 `VE_NATIVE_TEST` 中指定日志目录，把 `VE_MEMORY_TEST` 设为包含 `photo.jpg` 和 `model.3mf` 的样本目录。可额外提供 `pages.tiff`，用于检查多页 TIFF 的延迟解码。该样本应为无旋转、无色彩配置的 RGB 图片。
+
+程序连续预览 12 次文本、4 次照片和 3 次模型。每组结束后关闭预览并等待 2 秒，最后再等待 2 秒记录 `idle`。`memory.txt` 按 MiB 记录工作集、私有提交、峰值工作集、托管堆和仍存活的窗口及阅读器数量。使用 `idle` 行比较空闲占用。最后的诊断回收仅用于检查对象是否仍被引用。
+
+在同一台 Windows x64 电脑上，以液态玻璃主题、6000 × 4000 JPEG 和 248,194 个三角面的 3MF 进行一次对照测试。
+
+| 指标 | v1.3.0 | v1.3.1 |
+| --- | ---: | ---: |
+| 19 次预览后空闲工作集 | 810 MiB | 257 MiB |
+| 进程峰值工作集 | 992 MiB | 412 MiB |
+| 空闲私有提交 | 784 MiB | 236 MiB |
+| 诊断回收后存活的预览窗口 | 19 | 0 |
+
+具体占用随显卡、分辨率、输入文件和系统状态变化。

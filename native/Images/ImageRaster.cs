@@ -115,7 +115,20 @@ internal static class ImageRaster
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         // DisplayColor applies the profile explicitly. WPF would otherwise apply it twice.
-        var decoder = BitmapDecoder.Create(file, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnDemand);
+        var decoder = BitmapDecoder.Create(file, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+        // A compressed TIFF can expand to hundreds of MiB. Keep an immutable copy
+        // of the encoded data when it is much smaller than all decoded pages.
+        // The first pages are warmed here; the rest stay WIC-backed until drawn.
+        bool deferred=decoder is TiffBitmapDecoder && decoder.Frames.Count>3 &&
+            file.Length<=32*1024*1024 && decoder.Frames.Take(MaxFrames).Sum(f=>Math.Min(MaxPixels,(long)f.PixelWidth*f.PixelHeight))>Math.Max(8_000_000,file.Length);
+        if(deferred){
+            file.Position=0;
+            var encoded=GC.AllocateUninitializedArray<byte>((int)file.Length);
+            file.ReadExactly(encoded);
+            cancellation.ThrowIfCancellationRequested();
+            decoder=new TiffBitmapDecoder(new MemoryStream(encoded,false),
+                BitmapCreateOptions.PreservePixelFormat|BitmapCreateOptions.IgnoreColorProfile,BitmapCacheOption.None);
+        }
         var pictures = new List<Picture>();
         long pixels = 0;
         foreach (var frame in decoder.Frames)
@@ -125,7 +138,7 @@ internal static class ImageRaster
             if (pictures.Count >= MaxFrames || pixels + framePixels > MaxDocumentPixels)
                 break;
 
-            var bitmap = DisplayColor(frame, out var color);
+            var bitmap = DisplayColor(frame, out var color,deferred && pictures.Count>=2);
             bitmap = Orientation(bitmap, GetOrientation(frame));
             pictures.Add(new Picture(bitmap, TimeSpan.FromMilliseconds(100), color));
             pixels += framePixels;
@@ -309,7 +322,7 @@ internal static class ImageRaster
         return 1;
     }
 
-    private static BitmapSource DisplayColor(BitmapFrame frame, out PhotoColor color)
+    private static BitmapSource DisplayColor(BitmapFrame frame, out PhotoColor color,bool deferred)
     {
         color = PhotoColor.Untagged;
         try
@@ -317,7 +330,8 @@ internal static class ImageRaster
             if (frame.ColorContexts is { Count: > 0 } profiles)
             {
                 var standard = new ColorContext(PixelFormats.Bgra32);
-                var bitmap = Copy(new ColorConvertedBitmap(frame, profiles[0], standard, PixelFormats.Bgra32), PixelFormats.Bgra32);
+                var converted = new ColorConvertedBitmap(frame, profiles[0], standard, PixelFormats.Bgra32);
+                BitmapSource bitmap = deferred ? Frozen(converted) : Copy(converted,PixelFormats.Bgra32);
                 color = PhotoColor.Converted(PhotoColor.ProfileName(profiles[0]));
                 return bitmap;
             }
@@ -327,6 +341,8 @@ internal static class ImageRaster
         {
             color = PhotoColor.Invalid;
         }
+        if(deferred)return frame.Format==PixelFormats.Bgra32 ? Frozen(frame) :
+            Frozen(new FormatConvertedBitmap(frame,PixelFormats.Bgra32,null,0));
         return Copy(frame, PixelFormats.Bgra32);
     }
 
@@ -355,11 +371,18 @@ internal static class ImageRaster
         if (source.Format != format)
             source = new FormatConvertedBitmap(source, format, null, 0);
 
-        int stride = checked((source.PixelWidth * format.BitsPerPixel + 7) / 8);
-        byte[] pixels = new byte[checked(stride * source.PixelHeight)];
-        source.CopyPixels(pixels, stride, 0);
-        return Frozen(BitmapSource.Create(source.PixelWidth, source.PixelHeight, dpiX ?? ValidDpi(source.DpiX),
-            dpiY ?? ValidDpi(source.DpiY), format, source.Palette, pixels, stride));
+        // Cache decoded pixels once in WIC without allocating a full managed pixel buffer.
+        if(dpiX==null && dpiY==null && source.DpiX>=1 && source.DpiY>=1)
+            return Frozen(new CachedBitmap(source,BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile,BitmapCacheOption.OnLoad));
+        var target=new WriteableBitmap(source.PixelWidth,source.PixelHeight,dpiX??ValidDpi(source.DpiX),
+            dpiY??ValidDpi(source.DpiY),format,source.Palette);
+        target.Lock();
+        try{
+            var bounds=new Int32Rect(0,0,source.PixelWidth,source.PixelHeight);
+            source.CopyPixels(bounds,target.BackBuffer,checked(target.BackBufferStride*target.PixelHeight),target.BackBufferStride);
+            target.AddDirtyRect(bounds);
+        }finally{target.Unlock();}
+        return Frozen(target);
     }
 
     private static double ValidDpi(double dpi) => double.IsFinite(dpi) && dpi >= 1 ? dpi : 96;
