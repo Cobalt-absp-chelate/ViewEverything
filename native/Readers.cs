@@ -5,7 +5,8 @@ internal static class Readers
 {
     internal static IDocumentView Create(string path,bool preview)=>Path.GetExtension(path).ToLowerInvariant() switch{
 
-        ".png" or ".jpg" or ".jpeg" or ".jfif" or ".bmp" or ".gif" or ".tiff" or ".tif" or ".ico" or ".webp" or ".avif" or ".svg" or ".psd" or ".tga" or ".jxl" or ".jp2" or ".j2k" or ".dds" or ".pnm" or ".pbm" or ".pgm" or ".ppm" or ".heic" or ".heif"=>new ImageView(path,preview),
+        ".png" or ".jpg" or ".jpeg" or ".jfif" or ".bmp" or ".gif" or ".tiff" or ".tif" or ".ico" or ".webp" or ".avif" or ".svg" or ".psd" or ".tga" or ".jxl" or ".jp2" or ".j2k" or ".dds" or ".pnm" or ".pbm" or ".pgm" or ".ppm"=>new ImageView(path,preview),
+        var ext when PhotoFormats.Contains(ext)=>new ImageView(path,preview),
         ".pdf"=>new PdfView(path,preview),
         ".docx" or ".pptx" or ".odt" or ".odp"=>new OfficeView(path,preview),
         ".xls" or ".xlsx" or ".xlsb" or ".ods" or ".csv" or ".tsv"=>new SheetView(path,preview),

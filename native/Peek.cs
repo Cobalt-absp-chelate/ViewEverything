@@ -43,6 +43,8 @@ public sealed class Peek : IDisposable
     private bool keyHeld;
     private bool keyConsumed;
     private bool resolving;
+    private sealed record Request(nint Window, nint Focus);
+    private Request? requested;
     private bool disposed;
     private int configuration;
 
@@ -73,6 +75,7 @@ public sealed class Peek : IDisposable
         }
 
         configuration++;
+        requested = null;
         key = newKey;
         modifiers = newModifiers;
         keyHeld = IsDown(key);
@@ -146,19 +149,27 @@ public sealed class Peek : IDisposable
         if (focus == 0 ? !IsPreviewForeground(foreground) : GetShellFocus(foreground) != focus)
             return;
 
-        if (visible())
+        if (visible() || focus == 0)
         {
+            requested = null;
             close();
             return;
         }
 
-        if (focus == 0 || resolving)
-            return;
+        // A second tap cancels even while Explorer is still answering the first.
+        requested = requested is {} pending && pending.Window == foreground && pending.Focus == focus
+            ? null : new Request(foreground, focus);
+        StartResolution();
+    }
+
+    private void StartResolution()
+    {
+        if (resolving || requested is not {} job || disposed) return;
 
         // Explorer and its extensions can block during COM calls. Keep those calls
         // off the thread that receives Windows' low-level keyboard notifications.
         resolving = true;
-        var worker = new Thread(() => Resolve(foreground, focus, version))
+        var worker = new Thread(() => Resolve(job))
         {
             IsBackground = true,
             Name = "Explorer preview selection"
@@ -169,7 +180,7 @@ public sealed class Peek : IDisposable
 
     private bool IsPreviewForeground(nint window)
     {
-        if (isPreviewTarget is null || !visible() || !TryGetGuiInfo(window, out var gui, out uint processId) ||
+        if (isPreviewTarget is null || !TryGetGuiInfo(window, out var gui, out uint processId) ||
             processId != Environment.ProcessId || gui.Caret != 0 || (gui.Flags & NonBrowsingGuiStates) != 0)
         {
             return false;
@@ -178,14 +189,15 @@ public sealed class Peek : IDisposable
         return isPreviewTarget(window);
     }
 
-    private void Resolve(nint foreground, nint focus, int version)
+    private void Resolve(Request job)
     {
         Selection? selection = null;
         try
         {
-            selection = FindSelection(foreground, focus);
+            selection = FindSelection(job.Window, job.Focus);
         }
-        catch (Exception error) when (error is COMException or InvalidCastException)
+        catch (Exception error) when (error is ExternalException or InvalidCastException or InvalidComObjectException
+            or ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             Debug.WriteLine(error);
         }
@@ -194,8 +206,10 @@ public sealed class Peek : IDisposable
             TryPost(() =>
             {
                 resolving = false;
-                if (!disposed && version == configuration &&
-                    GetForegroundWindow() == foreground && GetShellFocus(foreground) == focus &&
+                if (disposed) return;
+                if (!ReferenceEquals(requested, job)) { StartResolution(); return; }
+                requested = null;
+                if (GetForegroundWindow() == job.Window && GetShellFocus(job.Window) == job.Focus &&
                     !visible() && selection is { } item)
                 {
                     open(item.Paths, item.Source);

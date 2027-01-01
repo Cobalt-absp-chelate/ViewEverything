@@ -71,7 +71,8 @@ internal sealed partial class Workspace : Window
     Border? settings;
     TextBlock? heading;
     ScrollViewer? tabScroll;
-    bool forced,closing,fullscreen,gridVisible;
+    bool forced,closing,closeStarted,fullscreen,gridVisible;
+    internal bool IsClosing=>closing;
     Drawing.Rectangle origin;
     Rect normal;
     WindowState beforeFull;
@@ -127,7 +128,6 @@ internal sealed partial class Workspace : Window
         PreviewDrop+=OnDrop;
         PreviewKeyDown+=Keys;
 
-        Closing+=OnClosing;
         Closed+=(_,_)=>{
             StopGeometry();ReleaseCommands();recognition?.Cancel();idle.Stop();slideTimer.Stop();host.Child=null;
             foreach(var d in Documents)d.Dispose();Documents.Clear();
@@ -140,6 +140,7 @@ internal sealed partial class Workspace : Window
 
     internal void Raise()
     {
+        if(closing)return;
         if(!IsVisible)Show();
         if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
         Activate();SetForegroundWindow(new WindowInteropHelper(this).Handle);
@@ -186,11 +187,22 @@ internal sealed partial class Workspace : Window
         Select(d);
         return MessageBox.Show(this,$"放弃对“{d.Name}”的更改？","未保存的更改",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;
     }
-    void OnClosing(object? sender,CancelEventArgs e)
+    protected override void OnClosing(CancelEventArgs e)
     {
+        closeStarted=closing=true;
         if(!forced&&!CanClose())e.Cancel=true;
+        base.OnClosing(e);
+        if(e.Cancel){closeStarted=closing=forced=false;return;}
+        StopGeometry();
+        sequence++;
+        slideTimer.Stop();
     }
-    internal void ForceClose(){forced=true;Close();}
+    internal void ForceClose()
+    {
+        if(closeStarted)return;
+        closeStarted=closing=forced=true;
+        Close();
+    }
     internal void CloseFile(Document d)
     {
         if(!Confirm(d))return;
@@ -323,7 +335,8 @@ internal sealed partial class Workspace : Window
     }
     void ShowOne(string path)
     {
-        if(!File.Exists(path))return;
+        if(closing || !File.Exists(path))return;
+        sequence++;
         if(CurrentFile is {} old&&!Confirm(old)){slideTimer.Stop();return;}
         QuickEditing=false;
         ReleaseCommands();
@@ -334,32 +347,61 @@ internal sealed partial class Workspace : Window
         if(IsVisible&&!fullscreen&&WindowState==WindowState.Normal)
             AnimateBounds(DesiredFrame(activeReader?.NaturalPageSize??GuessPage(path)),175);
     }
+    int pendingSteps;
+    bool navigating;
     internal void Step(int direction)
     {
-        if(!IsQuick||CurrentFile==null||closing)return;
-        var path=CurrentFile.Path;
-        var seq=++sequence;
-        _=Navigate();
-        async Task Navigate(){
-            try{
-                string[] ordered=selectedFiles??directory??await Task.Run(()=>Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*",new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.Hidden|FileAttributes.System}).Order(StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,System.Globalization.CompareOptions.NumericOrdering|System.Globalization.CompareOptions.IgnoreCase)).ToArray());
-                if(closing||seq!=sequence||ordered.Length==0)return;
-                directory=ordered;
-                var index=Array.FindIndex(ordered,p=>string.Equals(path,p,StringComparison.OrdinalIgnoreCase));
-                for(int j=1;j<=ordered.Length;j++){
-                    var next=ordered[(index+direction*j+ordered.Length*2)%ordered.Length];
-                    if(File.Exists(next)){ShowOne(next);return;}
-                }
-            }catch(IOException){slideTimer.Stop();}
-            catch(UnauthorizedAccessException){slideTimer.Stop();}
-        }
+        if(!IsQuick || CurrentFile==null || closing)return;
+        pendingSteps+=direction;
+        if(!navigating)_=Navigate();
     }
+
+    async Task Navigate()
+    {
+        navigating=true;
+        var seq=sequence;
+        var path=CurrentFile!.Path;
+        try{
+            // One directory scan and one reader activation for a burst of key presses.
+            if(selectedFiles==null && directory==null){
+                var folder=Path.GetDirectoryName(path)!;
+                directory=await Task.Run(()=>Directory.EnumerateFiles(folder, "*",
+                    new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.Hidden|FileAttributes.System})
+                    .Order(StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
+                        System.Globalization.CompareOptions.NumericOrdering|System.Globalization.CompareOptions.IgnoreCase)).ToArray());
+            }
+            await Task.Delay(24);
+            var ordered=selectedFiles??directory!;
+            if(closing || seq!=sequence || ordered.Length==0 || pendingSteps==0)return;
+            int index=Array.FindIndex(ordered,p=>string.Equals(path,p,StringComparison.OrdinalIgnoreCase));
+            int stride=Math.Sign(pendingSteps);
+            int start=(index+pendingSteps%ordered.Length+2*ordered.Length)%ordered.Length;
+            for(int j=0;j<ordered.Length;j++){
+                var next=ordered[(start+stride*j+ordered.Length)%ordered.Length];
+                if(!File.Exists(next))continue;
+                if(!string.Equals(path,next,StringComparison.OrdinalIgnoreCase))ShowOne(next);
+                return;
+            }
+        }catch(Exception error) when(error is IOException or UnauthorizedAccessException or ArgumentException){
+            slideTimer.Stop();
+        }finally{navigating=false;pendingSteps=0;}
+    }
+
+    internal void ReopenAfterClose()
+    {
+        if(CurrentFile is not {} doc)return;
+        var paths=selectedFiles==null ? [doc.Path] :
+            new[]{doc.Path}.Concat(selectedFiles.Where(p=>p!=doc.Path)).ToArray();
+        App.Preview(paths,origin);
+    }
+
     internal void Dismiss()
     {
         if(closing)return;
         if(!IsQuick){Close();return;}
         if(!CanClose())return;
         closing=true;sequence++;slideTimer.Stop();
+        root.IsHitTestVisible=false;
         if(fullscreen)FullScreen();
         if(WindowState!=WindowState.Normal)WindowState=WindowState.Normal;
         MinWidth=90;MinHeight=64;
@@ -389,6 +431,7 @@ internal sealed partial class Workspace : Window
     }
     void Keys(object sender,KeyEventArgs e)
     {
+        if(closing){e.Handled=true;return;}
         if(e.Key==Key.Escape){
             if(settings!=null)HideSettings();
             else if(gridVisible)ToggleGallery();

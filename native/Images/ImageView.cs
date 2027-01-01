@@ -230,7 +230,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
         try
         {
             CancellationToken cancellation = lifetime.Token;
-            var loaded = await Task.Run(() => ImageRaster.Read(path, cancellation), cancellation);
+            var loaded = await ImageRaster.ReadAsync(path, cancellation);
             if (disposed)
                 return;
             document = loaded;

@@ -2,7 +2,7 @@
   #error PublishDir must point to the published Windows application.
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 #define AppExe "ViewEverything.exe"
@@ -83,6 +83,7 @@ Type: files; Name: "{autodesktop}\{#ProductName}.lnk"; Tasks: not desktopicon; C
 
 #ifndef InstallerSmoke
 [Run]
+Filename: "{app}\{#AppExe}"; Parameters: "--register"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "{cm:LaunchViewEverything}"; Flags: postinstall skipifsilent nowait unchecked
 #endif
 

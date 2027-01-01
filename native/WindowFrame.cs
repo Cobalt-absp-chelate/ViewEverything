@@ -51,6 +51,7 @@ internal sealed partial class Workspace
     }
     nint FrameMessages(nint handle,int message,nint w,nint l,ref bool handled)
     {
+        if(closing)return 0;
         if(message==EnterSizeMove){
             StopGeometry();
             if(IsQuick)userSized=true;
@@ -97,7 +98,8 @@ internal sealed partial class Workspace
     }
     void ShowPreviewWindow(string[] paths,Drawing.Rectangle source)
     {
-        sequence++;closing=false;directory=null;
+        if(closing)return;
+        sequence++;directory=null;
         selectedFiles=paths.Length>1?paths:null;
         work=Forms.Screen.FromRectangle(source).WorkingArea;
         Topmost=true;
@@ -107,7 +109,9 @@ internal sealed partial class Workspace
         SetPixels(origin);
         latestSize=null;userSized=false;
         ShowOne(paths[0]);
+        if(closing)return;
         Raise();
+        if(closing)return;
         SetWindowPos(hwnd,new nint(-1),0,0,0,0,0x0001|0x0002|0x0040);
         SetForegroundWindow(hwnd);
         var first=activeReader?.NaturalPageSize??GuessPage(paths[0]);
@@ -172,7 +176,11 @@ internal sealed partial class Workspace
         SetPixels(new Drawing.Rectangle(Blend(a.X,b.X),Blend(a.Y,b.Y),Blend(a.Width,b.Width),Blend(a.Height,b.Height)));
         if(t<1)return;
         StopGeometry();
-        if(closing){if(IsVisible)ForceClose();return;}
+        if(closing){
+            // Finish outside the compositor callback. Close may pump messages.
+            Dispatcher.BeginInvoke(DispatcherPriority.Normal,ForceClose);
+            return;
+        }
         MinWidth=Math.Min(418,work.Width/MonitorScale*.85);
         MinHeight=Math.Min(235,work.Height/MonitorScale*.8);
     }

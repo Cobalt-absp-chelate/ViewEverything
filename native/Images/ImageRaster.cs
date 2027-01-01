@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -44,8 +45,6 @@ internal static class ImageRaster
     {
         [".webp"] = MagickFormat.WebP,
         [".avif"] = MagickFormat.Avif,
-        [".heic"] = MagickFormat.Heic,
-        [".heif"] = MagickFormat.Heic,
         [".psd"] = MagickFormat.Psd,
         [".tga"] = MagickFormat.Tga,
         [".jxl"] = MagickFormat.Jxl,
@@ -59,18 +58,41 @@ internal static class ImageRaster
         [".gif"] = MagickFormat.Gif
     };
 
+    // LibRaw and HEVC may retain large native buffers until the current frame finishes.
+    private static readonly SemaphoreSlim PhotoDecode = new(1, 1);
+
+    internal static async Task<Loaded> ReadAsync(string path, CancellationToken cancellation)
+    {
+        bool photo = PhotoFormats.Contains(Path.GetExtension(path));
+        if (photo)
+            await PhotoDecode.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() => Read(path, cancellation), cancellation).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (photo)
+                PhotoDecode.Release();
+        }
+    }
+
     internal static Loaded Read(string path, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         string extension = Path.GetExtension(path);
-        if (extension.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
+        bool photo = PhotoFormats.Contains(extension);
+        if (photo || extension.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
             extension.Equals(".webp", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
-                return ReadMagick(path, ExtraFormats[extension], cancellation);
+                // WIC can mistake a TIFF-based camera file for its embedded thumbnail.
+                return ReadMagick(path, photo ? PhotoFormats.Decoder(extension) : ExtraFormats[extension], cancellation);
             }
             catch (Exception error) when (error is MagickException or DllNotFoundException)
             {
+                cancellation.ThrowIfCancellationRequested();
                 return ReadWic(path, cancellation);
             }
         }
@@ -142,6 +164,7 @@ internal static class ImageRaster
         if (count == 0)
             throw new InvalidDataException("图像尺寸过大。");
 
+        cancellation.ThrowIfCancellationRequested();
         source.Position = 0;
         settings.FrameCount = (uint)count;
         using var sequence = new MagickImageCollection(source, settings);
@@ -154,18 +177,36 @@ internal static class ImageRaster
             cancellation.ThrowIfCancellationRequested();
             ValidateSize((int)image.Width, (int)image.Height);
             image.AutoOrient();
-            if (image.GetColorProfile() is not null)
-                image.TransformColorSpace(ImageInspection.SrgbProfile());
+            ConvertToSrgb(image);
             int duration = Math.Clamp((int)image.AnimationDelay * 10, 25, 10_000);
-            using var png = new MemoryStream(image.ToByteArray(MagickFormat.Png32), writable: false);
-            var bitmap = BitmapFrame.Create(png, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            pictures.Add(new Picture(Copy(bitmap, PixelFormats.Bgra32), TimeSpan.FromMilliseconds(duration)));
+            cancellation.ThrowIfCancellationRequested();
+            using var pixelData = image.GetPixelsUnsafe();
+            var bgra = pixelData.ToByteArray(PixelMapping.BGRA) ?? throw new InvalidDataException("无法读取图像像素。");
+            cancellation.ThrowIfCancellationRequested();
+            int width = (int)image.Width;
+            var bitmap = BitmapSource.Create(width, (int)image.Height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
+            pictures.Add(new Picture(Frozen(bitmap), TimeSpan.FromMilliseconds(duration)));
         }
 
         if (pictures.Count == 0)
             throw new InvalidDataException("图像中没有可显示的帧。");
 
         return new Loaded(pictures, animated && pictures.Count > 1, count < info.Length);
+    }
+
+    private static void ConvertToSrgb(IMagickImage<byte> image)
+    {
+        try
+        {
+            if (image.GetColorProfile() is not null)
+                image.TransformColorSpace(ImageInspection.SrgbProfile());
+        }
+        catch (Exception error) when (error is MagickException or IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Debug.WriteLine(error);
+        }
+        if (image.ColorSpace == ColorSpace.CMYK)
+            image.ColorSpace = ColorSpace.sRGB;
     }
 
     private static Loaded ReadSvg(string path, CancellationToken cancellation)

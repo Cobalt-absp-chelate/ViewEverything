@@ -9,6 +9,45 @@ namespace ViewEverything.Native;
 
 internal static partial class Smoke
 {
+    static async Task CheckPreviewBursts(Desktop app,string[] paths,Action<bool,string> check)
+    {
+        var bounds=new System.Drawing.Rectangle(140,140,48,48);
+        app.Preview(paths,bounds);
+        var first=app.Quick!;
+        for(int i=0;i<26;i++)first.Step(1);
+        for(int i=0;i<9;i++)first.Step(-1);
+        await WaitUntil(()=>first.CurrentFile?.Path==paths[17],"combined navigation");
+        check(app.Quick==first,"rapid navigation keeps one window");
+
+        // Re-enter from inside Window.Close, exactly when WPF forbids Show.
+        first.Closing+=(_,_)=>{first.ForceClose();app.Preview([paths[1]],bounds);};
+        first.Close();
+        await WaitUntil(()=>app.Quick?.CurrentFile?.Path==paths[1],"reopen during closing");
+        check(app.Quick!=first,"new window after nested close");
+        for(int i=2;i<14;i++){
+            var prior=app.Quick!;
+            prior.Dismiss();
+            app.Preview([paths[i]],bounds);
+            await WaitUntil(()=>app.Quick?.CurrentFile?.Path==paths[i],"reopen during animation");
+            check(!prior.IsVisible && app.Windows.OfType<Workspace>().Count(w=>w.IsQuick)==1,"single preview cycle "+i);
+        }
+        var current=app.Quick!;
+        current.Dismiss();
+        if(app.Quick!=null){
+            app.TogglePreview();
+            app.TogglePreview();
+        }
+        await WaitUntil(()=>app.Quick==null,"settled after repeated taps");
+        await Task.Delay(100);
+        check(app.Quick==null,"cancel queued preview");
+        app.Preview([paths[0]],bounds);
+        var single=app.Quick!;
+        single.Step(1);
+        single.Dismiss();
+        await WaitUntil(()=>app.Quick==null,"close during folder scan");
+        check(!single.IsVisible,"late navigation discarded");
+    }
+
     static async Task CheckDroplet(Workspace window, Action<bool,string> check, Func<Workspace,string,Task> shot)
     {
         var visual=Visuals<LiquidSliderVisual>(window).First(v=>v.IsVisible);

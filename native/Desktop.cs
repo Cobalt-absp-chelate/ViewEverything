@@ -38,6 +38,7 @@ internal sealed class Desktop : Application
     internal List<Workspace> Editors {get;}=new();
     internal Workspace? ActiveEditor {get;set;}
     internal Workspace? Quick {get;private set;}
+    (string[] Paths, Drawing.Rectangle Origin)? pendingPreview;
     readonly CancellationTokenSource stop=new();
     Forms.NotifyIcon? tray;
     Peek? peek;
@@ -47,6 +48,13 @@ internal sealed class Desktop : Application
     static void Main(string[] args)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        if(args is ["--register"]){
+            try { Integration.Register(); }
+            catch(Exception error) when(error is UnauthorizedAccessException or IOException or System.Security.SecurityException){
+                Environment.ExitCode=1;
+            }
+            return;
+        }
         using var firstRun=new Mutex(true,@"Local\"+Pipe,out var first);
         var files=args.Where(File.Exists).Select(Path.GetFullPath).ToArray();
         if(!first){
@@ -75,7 +83,7 @@ internal sealed class Desktop : Application
 #if DEBUG
         if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
 #endif
-        peek=new Peek(Preview,()=>Quick?.Dismiss(),()=>Quick?.IsVisible==true, hwnd=>Quick?.IsPreviewTarget(hwnd)==true);
+        peek=new Peek(Preview,TogglePreview,()=>pendingPreview!=null || Quick is {IsVisible:true, IsClosing:false}, hwnd=>Quick?.IsPreviewTarget(hwnd)==true);
         peek.Configure(Settings.enabled?Settings.shortcut:"");
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 ViewEverything",null,(_,_)=>Open([]));
@@ -118,6 +126,7 @@ internal sealed class Desktop : Application
 
     internal void Open(string[] files, Workspace? target=null, bool? separate=null)
     {
+        pendingPreview=null;
         Quick?.Dismiss();
         var split=separate??Settings.separate;
         var current=target??ActiveEditor;
@@ -163,14 +172,35 @@ internal sealed class Desktop : Application
         }catch(IOException){}
     }
 
+    internal void TogglePreview()
+    {
+        if(pendingPreview!=null){pendingPreview=null;return;}
+        if(Quick is {IsClosing:true} window)window.ReopenAfterClose();
+        else Quick?.Dismiss();
+    }
+
     internal void Preview(string[] paths,Drawing.Rectangle origin)
     {
-        if(paths.Length==0)return;
-        if(Quick==null){
-            Quick=new Workspace(true);
-            Quick.Closed+=(_,_)=>Quick=null;
+        if(exiting || !Settings.enabled || Dispatcher.HasShutdownStarted || paths.Length==0 || !File.Exists(paths[0]))return;
+        // Explorer can finish resolving a selection inside WPF's nested close loop.
+        // Each preview owns its window until Closed, including the exit animation.
+        if(Quick is {} previous){
+            if(previous.IsClosing || !previous.IsVisible)pendingPreview=(paths,origin);
+            return;
         }
-        Quick.ShowQuick(paths,origin);
+        pendingPreview=null;
+        var window=Quick=new Workspace(true);
+        window.Closed+=(_,_)=>{
+            if(Quick!=window)return;
+            Quick=null;
+            if(pendingPreview==null || exiting || Dispatcher.HasShutdownStarted)return;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,()=>{
+                if(Quick!=null || pendingPreview is not {} next)return;
+                pendingPreview=null;
+                Preview(next.Paths,next.Origin);
+            });
+        };
+        window.ShowQuick(paths,origin);
     }
 
     internal void Update(Preferences next)
@@ -179,7 +209,7 @@ internal sealed class Desktop : Application
         peek?.Configure(next.enabled?next.shortcut:"");
         Settings=next;
         if(!next.remember){Recent.Clear();PersistRecent();}
-        if(!next.enabled){Quick?.Dismiss();if(peek!=null&&Integration.Startup)Integration.SetStartup(false);}
+        if(!next.enabled){pendingPreview=null;Quick?.Dismiss();if(peek!=null&&Integration.Startup)Integration.SetStartup(false);}
         if(redraw)Theme.Apply(next);
         foreach(var w in Editors.Append(Quick).OfType<Workspace>().ToArray())w.RefreshTheme(redraw);
         File.WriteAllText(Config,JsonSerializer.Serialize(next));

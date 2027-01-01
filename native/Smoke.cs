@@ -120,11 +120,21 @@ internal static partial class Smoke
             group.MoveHere(first,group.Documents.Count);
             Check(group.Documents[^1]==first&&group.CurrentFile==first,"reorder tabs");
             group.ForceClose();w.Raise();
+            await CheckPreviewBursts(app,batch,Check);
             var sampleDir=Path.Combine(folder,"fixtures");
             if(Directory.Exists(sampleDir)){
                 foreach(var sample in Directory.GetFiles(sampleDir).Order()){
                     w.Add(sample);await Task.Delay(450);await Shot(w,Path.GetFileName(sample));
                     Check(w.CurrentFile!.View is not FailureView,Path.GetFileName(sample));
+                    if(PhotoFormats.Contains(Path.GetExtension(sample))){
+                        await WaitUntil(()=>w.CurrentFile.View is ImageView {TestReady:true},"editor photo "+sample);
+                        app.Preview([sample],new System.Drawing.Rectangle(140,140,48,48));
+                        await WaitUntil(()=>app.Quick?.CurrentFile?.View is ImageView {TestReady:true},"preview photo "+sample);
+                        var pixels=((ImageView)app.Quick!.CurrentFile!.View!).VisiblePixels();
+                        Check(pixels.PixelWidth>0 && pixels.PixelHeight>0,$"photo {Path.GetExtension(sample)} {pixels.PixelWidth}×{pixels.PixelHeight}");
+                        app.Quick.Dismiss();
+                        await WaitUntil(()=>app.Quick==null,"close photo");
+                    }
                 }
             }
             app.Preview([md,text],new System.Drawing.Rectangle(140,140,48,48));
@@ -133,7 +143,7 @@ internal static partial class Smoke
             await VerifySizing(w);await VerifySizing(quick);
             quick.Step(1);await Task.Delay(280);
             Check(quick.CurrentFile?.Path==text&&app.Quick==quick,"single preview navigation");
-            quick.Dismiss();await Task.Delay(440);Check(app.Quick==null,"close preview");
+            quick.Dismiss();await WaitUntil(()=>app.Quick==null,"close preview");Check(!quick.IsVisible,"close preview");
             var scan=Path.Combine(folder,"scan.png");
             using(var bitmap=new System.Drawing.Bitmap(940,240)){
                 using var g=System.Drawing.Graphics.FromImage(bitmap);
@@ -167,7 +177,7 @@ internal static partial class Smoke
                 await Task.Delay(500);quick.QuickEdit();
                 for(int i=0;i<40 && quick.CurrentFile?.View is not MediaView{IsTrimming:true};i++)await Task.Delay(100);
                 Check(quick.CurrentFile?.View is MediaView {IsTrimming:true,IsDirty:false},"quick media trim");
-                await Shot(quick,"trim");quick.Dismiss();await Task.Delay(360);
+                await Shot(quick,"trim");quick.Dismiss();await WaitUntil(()=>app.Quick==null,"close preview");
             }
             var pdf=Path.Combine(sampleDir,"02.pdf");
             if(File.Exists(pdf)){
@@ -178,7 +188,7 @@ internal static partial class Smoke
                 await VerifySizing(quick);
                 await quick.RecognizeAsync();Log("PDF OCR "+quick.RecognizedText?.Text);
                 Check(quick.RecognizedText?.Text.Contains("First",StringComparison.OrdinalIgnoreCase)==true,"PDF OCR panel");
-                quick.TestHide();quick.Dismiss();await Task.Delay(360);
+                quick.TestHide();quick.Dismiss();await WaitUntil(()=>app.Quick==null,"close preview");
             }
             Log("OK");
         }catch(Exception ex){Log(ex.ToString());}
@@ -211,6 +221,7 @@ internal sealed partial class Workspace
 }
 public sealed partial class ImageView
 {
+    internal bool TestReady=>Ready;
     internal void TestToggleTools()=>ToggleMarkup();
 }
 #endif

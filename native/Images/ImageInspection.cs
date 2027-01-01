@@ -71,7 +71,8 @@ internal static class ImageInspection
                 Add("海拔", $"{altitude:0.##} 米");
             }
         }
-        catch (Exception error) when (error is IOException or NotSupportedException or InvalidOperationException or ArgumentException)
+        catch (Exception error) when (error is IOException or NotSupportedException or InvalidOperationException or ArgumentException
+            or FileFormatException or System.Runtime.InteropServices.COMException)
         {
             System.Diagnostics.Debug.WriteLine(error);
         }

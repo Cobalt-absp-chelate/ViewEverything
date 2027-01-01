@@ -54,7 +54,7 @@ internal sealed partial class Workspace
     CancellationTokenSource? recognition;
     internal TextBox? RecognizedText { get; private set; }
     internal bool IsPreviewTarget(nint window) =>
-        IsActive && IsVisible && !closing && !QuickEditing && settings == null &&
+        IsActive && IsVisible && !QuickEditing && settings == null &&
         Keyboard.FocusedElement is not (TextBoxBase { IsReadOnly: false } or PasswordBox) &&
         PresentationSource.FromVisual(this) is System.Windows.Interop.HwndSource source && source.Handle == window;
 
