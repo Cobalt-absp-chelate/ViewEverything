@@ -86,6 +86,10 @@ internal static partial class Smoke
         try{
             app.Update(app.Settings with {theme="minimal"});var w=app.NewWindow();w.Raise();
             await Shot(w,"home");
+            ModelView.CheckMeshNormals(Check);
+            await PhotoColorSmoke.Check(folder,Check);
+            await CheckMedia(app,folder,Check);
+            await CheckArchives(app,folder,Check,Shot);
             CheckPrinting(folder,Check);
             await CheckPlateSwitching(app,folder,Check);
             CheckExtraModels(folder,Check);
@@ -105,6 +109,12 @@ internal static partial class Smoke
             var editor=(TextView)d.View!;
             editor.Editor.AppendText("测试");
             Check(d.Dirty,"edit notification");
+            w.SwitchView(ViewMode.Hex);
+            await WaitUntil(()=>d.View is LargeTextView {HexMode:true},"editor hex");
+            w.SwitchView(ViewMode.Text);
+            await WaitUntil(()=>d.View is LargeTextView {HexMode:false},"editor plain");
+            w.SwitchView(ViewMode.Auto);
+            Check(d.Dirty && d.View==editor && editor.Editor.Text=="草稿测试","restore unsaved editor after hex");
             var second=w.Detach(d,false);
             Check(second.CurrentFile==d&&w.Documents.Count==1&&app.Editors.Count==2,"detach");
             w.MergeAll();

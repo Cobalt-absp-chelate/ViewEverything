@@ -173,6 +173,11 @@ public sealed partial class ImageView
             ("分辨率", $"{bitmap.DpiX:0.##} × {bitmap.DpiY:0.##} DPI"),
             ("帧数", document.Pictures.Count.ToString(CultureInfo.CurrentCulture))
         };
+        if (document.Pictures[frame].Color is {} color)
+        {
+            rows.Add(("源色彩空间", color.Source));
+            rows.Add(("显示转换", color.Display));
+        }
         rows.AddRange(imageProperties);
         foreach (var (label, value) in rows)
         {

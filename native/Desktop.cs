@@ -181,6 +181,8 @@ internal sealed class Desktop : Application
         }catch(IOException){}
     }
 
+    internal void CancelPendingPreview()=>pendingPreview=null;
+
     internal void TogglePreview()
     {
         if(pendingPreview!=null){pendingPreview=null;return;}

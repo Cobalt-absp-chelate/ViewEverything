@@ -21,12 +21,20 @@
 
 ## 内容识别
 
-拖放、双击和空格预览共用一个识别器。程序先读取文件头，再根据容器目录、编码和文本结构选择查看器。扩展名用于 Windows 文件关联。无法区分的纯文本按原文显示，十六进制视图用于未知二进制数据。
+拖放、双击和空格预览共用一个识别器。程序先读取文件头，再根据容器目录、编码和文本结构选择查看器。扩展名用于 Windows 文件关联。在主窗口和快速预览中，点「更多 → 查看方式」可切换自动渲染、纯文本和十六进制。后两项读取磁盘上的原文件，切回自动渲染时保留编辑内容。
+
+## 压缩包
+
+支持 ZIP、7z、RAR4、RAR5、TAR、GZ、BZ2、XZ、Zstandard、LZ4、CAB、CPIO、DEB、RPM、ISO 等。通过路径栏逐级浏览，输入关键字可跨文件夹搜索。
+
+- 空格预览展示目录和搜索结果，最多列出 10,000 项。点击「打开」可在主窗口继续浏览当前目录。
+- 「一键解压」在原文件旁创建同名文件夹。「解压到…」可自选位置，也可以选中多个文件或目录后提取。
+- 加密目录和加密文件按需询问密码。批量解压保留目录结构，遇到重名文件会停止并提示。
 
 ## 格式和功能
 
 - 拓竹 Bambu Studio 和 OrcaSlicer 的 3MF 工程可按打印盘切换模型、切片路径和内嵌预览图。模型可按对象显示耗材颜色。
-- 3D 打印支持 STL、AMF、3MF 组合模型和切片包。G-code 按层显示打印路径，可查看圆弧、层高和尺寸，支持缩放、平移和切层。
+- 3D 打印支持 STL、AMF、3MF 组合模型和切片包。打印模型以 Z 轴为高度，支持正视、俯视和右视。左键旋转，右键或中键平移，滚轮以指针为中心缩放，双击复位。G-code 按层显示打印路径，可查看圆弧、层高和尺寸，支持缩放、平移和切层。
 - draw.io 支持 XML 和压缩页面、形状、文字、连线、多页切换和 PNG 导出。
 - Markdown 默认排版显示标题、引用、代码块、表格、任务列表、脚注与本地图片。长文档按区段加载，4 MiB 以内支持源码编辑。
 
@@ -36,6 +44,8 @@
 - XLS、XLSX、XLSB、XLSM、Excel 模板、CSV、TSV、竖线及分号分隔表、JSONL、NDJSON、DBF、ODS、OTS、FODS 支持多表、查找、定位、单元格编辑、公式、撤销/重做、XLSX 和 CSV 导出。原有 XLSX 的未知包部件、图表、绘图和样式会保留。
 - 图片支持 PNG、JPEG、JFIF、BMP、GIF、TIFF、ICO、WebP、AVIF、HEIF、HEIC、HIF、SVG、PSD、TGA、JXL、JP2、DDS、PNM。支持帧播放、缩放、平移、旋转、翻转、裁剪、尺寸、色彩、标注、签名、遮盖、去背景、即时 Alpha、选区导出、EXIF/GPS、ICC 软打样、打印和接触表。
 - 相机照片使用内置 LibRaw 解码，支持 DNG、CR2、CR3、NEF、ARW、RAF、RW2、ORF 等格式。可在主窗口和快速预览中查看照片。
+- 照片支持嵌入式 ICC、Display P3、Adobe RGB、ProPhoto RGB 和 BT.2020。HEIF 和 AVIF 可读取 NCLX。图片信息显示源色彩空间与转换方式。
+- 视频内置 FFmpeg，支持 H.264、H.265、AV1、VP9 和长 GOP 定位。视频预览上限为 1920 × 1080、60 帧/秒，截图与导出使用源视频尺寸。HDR PQ 和 HLG 通过色调映射显示在 SDR 画布上。
 - 媒体支持 WAV、MP3、WMA、FLAC、AAC、M4A、OGG、Opus、MP4、MOV、WebM、WMV、AVI、MKV 等。支持进度、倍速、音量、字幕、全屏、截图、旋转、通过 FFmpeg 裁剪和导出音视频片段。
 - EPUB、FB2、CBZ、旧版无 DRM MOBI 支持章节、漫画图片、字号和文本导出。RTF 可编辑，HTML/XHTML 使用安全的本地 FlowDocument 预览和源码编辑。
 - OBJ、STL、PLY、GLTF/GLB、DAE、FBX、3DS、3MF、USD/USDA/USDC/USDZ、X3D、AC3D、DXF 三维面、IFC、ASE、LWO、MS3D 等模型使用 AssimpNetter 和原生 WPF 3D。支持旋转、缩放、部件选择、材质预览、PNG 和 OBJ 导出。
@@ -43,4 +53,4 @@
 
 ## 开发与授权
 
-查看[构建与测试](native/README.md)、[安装器打包](packaging/README.md)和[玻璃着色器来源](native/Glass/README.md)。第三方许可证随发布包放在 licenses 目录。
+查看[构建与测试](native/README.md)、[安装器打包](packaging/README.md)和[玻璃着色器来源](native/Glass/README.md)。FFmpeg、ffprobe 版本、源码和编译选项见[媒体组件说明](packaging/MediaRuntime.md)。7-Zip、NAudio 等组件的许可随发布包放在 licenses 和 media/licenses 目录。

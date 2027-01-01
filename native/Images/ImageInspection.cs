@@ -27,25 +27,6 @@ internal static class ImageInspection
                 return result.ToArray();
 
             result.Add(("原始色深", $"{frame.Format.BitsPerPixel} 位/像素"));
-            var profiles = frame.ColorContexts;
-            if (profiles?.Count > 0)
-            {
-                string label = "嵌入的色彩配置文件";
-                try
-                {
-                    using var raw = profiles[0].OpenProfileStream();
-                    if (raw is not null)
-                    {
-                        var profile = new ColorProfile(raw);
-                        if (!string.IsNullOrWhiteSpace(profile.Description))
-                            label = profile.Description;
-                    }
-                }
-                catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException or MagickException)
-                {
-                }
-                result.Add(("色彩配置", label));
-            }
             if (frame.Metadata is not BitmapMetadata data)
                 return result.ToArray();
 

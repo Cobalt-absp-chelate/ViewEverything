@@ -46,9 +46,13 @@ internal sealed class LargeTextView : ToolbarDocument
     private string priorQuery = "";
     private double topInset;
 
-    internal LargeTextView(string path, bool preview, bool forceHex = false) : base(path, preview)
+    internal bool? HexMode=>index?.Hex;
+    readonly bool forceText;
+    internal LargeTextView(string path, bool preview, bool forceHex = false,bool forceText=false) : base(path, preview)
     {
+        this.forceText=forceText;
         encoding.ItemsSource = new[] { "自动编码", "UTF-8", "GB18030", "UTF-16 LE", "UTF-16 BE", "Windows-1252", "十六进制" };
+        if(forceText)encoding.ItemsSource=new[]{"自动编码","UTF-8","GB18030","UTF-16 LE","UTF-16 BE","Windows-1252"};
         encoding.SelectedIndex = forceHex ? 6 : 0;
         AutomationProperties.SetName(encoding, "文本编码");
         if (!forceHex) Tools.Children.Add(encoding);
@@ -146,7 +150,7 @@ internal sealed class LargeTextView : ToolbarDocument
         try
         {
             int selected = encoding.SelectedIndex;
-            var document = await Task.Run(() => TextIndex.Open(FilePath, selected), request.Token);
+            var document = await Task.Run(() => TextIndex.Open(FilePath, selected,forceText), request.Token);
             request.Token.ThrowIfCancellationRequested();
             index = document;
             jumpButton.IsEnabled = true;
@@ -398,7 +402,7 @@ internal sealed class LargeTextView : ToolbarDocument
             rows = hex ? Math.Max(1, length / 16 + (length % 16 == 0 ? 0 : 1)) : 1;
         }
 
-        internal static TextIndex Open(string path, int requested)
+        internal static TextIndex Open(string path, int requested,bool forceText)
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             using var stream = OpenRead(path);
@@ -406,7 +410,7 @@ internal sealed class LargeTextView : ToolbarDocument
             byte[] head = new byte[Math.Min(48 * 1024L, length)];
             stream.ReadExactly(head);
             var result = TextCodec.Probe(head, requested);
-            return new TextIndex(path, result.Encoding, result.Skip, result.Hex, length);
+            return new TextIndex(path, result.Encoding, result.Skip, result.Hex && !forceText, length);
         }
 
         internal void Build(IProgress<bool> progress, CancellationToken token)

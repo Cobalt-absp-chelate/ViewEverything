@@ -24,7 +24,7 @@ internal static class ImageRaster
     private const long MaxDocumentPixels = 120_000_000;
     private const int MaxFrames = 240;
 
-    internal sealed record Picture(BitmapSource Bitmap, TimeSpan Delay);
+    internal sealed record Picture(BitmapSource Bitmap, TimeSpan Delay, PhotoColor? Color = null);
     internal sealed record Loaded(IReadOnlyList<Picture> Pictures, bool Animated, bool Limited);
     internal sealed record ExportFormat(string Name, string Extension);
     internal readonly record struct Adjustment(double Exposure, double Contrast, double Saturation,
@@ -63,7 +63,7 @@ internal static class ImageRaster
 
     internal static async Task<Loaded> ReadAsync(string path, string extension, CancellationToken cancellation)
     {
-        bool photo = PhotoFormats.Contains(extension);
+        bool photo = PhotoFormats.Contains(extension) || extension == ".avif";
         if (photo)
             await PhotoDecode.WaitAsync(cancellation).ConfigureAwait(false);
         try
@@ -82,8 +82,7 @@ internal static class ImageRaster
         cancellation.ThrowIfCancellationRequested();
 
         bool photo = PhotoFormats.Contains(extension);
-        if (photo || extension.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".webp", StringComparison.OrdinalIgnoreCase))
+        if (photo || extension is ".avif" or ".gif" or ".webp")
         {
             try
             {
@@ -115,7 +114,8 @@ internal static class ImageRaster
     private static Loaded ReadWic(string path, CancellationToken cancellation)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var decoder = BitmapDecoder.Create(file, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnDemand);
+        // DisplayColor applies the profile explicitly. WPF would otherwise apply it twice.
+        var decoder = BitmapDecoder.Create(file, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnDemand);
         var pictures = new List<Picture>();
         long pixels = 0;
         foreach (var frame in decoder.Frames)
@@ -125,9 +125,9 @@ internal static class ImageRaster
             if (pictures.Count >= MaxFrames || pixels + framePixels > MaxDocumentPixels)
                 break;
 
-            var bitmap = DisplayColor(frame);
+            var bitmap = DisplayColor(frame, out var color);
             bitmap = Orientation(bitmap, GetOrientation(frame));
-            pictures.Add(new Picture(bitmap, TimeSpan.FromMilliseconds(100)));
+            pictures.Add(new Picture(bitmap, TimeSpan.FromMilliseconds(100), color));
             pixels += framePixels;
         }
 
@@ -177,36 +177,22 @@ internal static class ImageRaster
             cancellation.ThrowIfCancellationRequested();
             ValidateSize((int)image.Width, (int)image.Height);
             image.AutoOrient();
-            ConvertToSrgb(image);
+            var color = PhotoColor.Prepare(image, out var transform);
             int duration = Math.Clamp((int)image.AnimationDelay * 10, 25, 10_000);
             cancellation.ThrowIfCancellationRequested();
             using var pixelData = image.GetPixelsUnsafe();
             var bgra = pixelData.ToByteArray(PixelMapping.BGRA) ?? throw new InvalidDataException("无法读取图像像素。");
             cancellation.ThrowIfCancellationRequested();
+            transform?.ToSrgb(bgra, cancellation);
             int width = (int)image.Width;
             var bitmap = BitmapSource.Create(width, (int)image.Height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
-            pictures.Add(new Picture(Frozen(bitmap), TimeSpan.FromMilliseconds(duration)));
+            pictures.Add(new Picture(Frozen(bitmap), TimeSpan.FromMilliseconds(duration), color));
         }
 
         if (pictures.Count == 0)
             throw new InvalidDataException("图像中没有可显示的帧。");
 
         return new Loaded(pictures, animated && pictures.Count > 1, count < info.Length);
-    }
-
-    private static void ConvertToSrgb(IMagickImage<byte> image)
-    {
-        try
-        {
-            if (image.GetColorProfile() is not null)
-                image.TransformColorSpace(ImageInspection.SrgbProfile());
-        }
-        catch (Exception error) when (error is MagickException or IOException or UnauthorizedAccessException)
-        {
-            System.Diagnostics.Debug.WriteLine(error);
-        }
-        if (image.ColorSpace == ColorSpace.CMYK)
-            image.ColorSpace = ColorSpace.sRGB;
     }
 
     private static Loaded ReadSvg(string path, CancellationToken cancellation)
@@ -323,19 +309,23 @@ internal static class ImageRaster
         return 1;
     }
 
-    private static BitmapSource DisplayColor(BitmapFrame frame)
+    private static BitmapSource DisplayColor(BitmapFrame frame, out PhotoColor color)
     {
+        color = PhotoColor.Untagged;
         try
         {
             if (frame.ColorContexts is { Count: > 0 } profiles)
             {
                 var standard = new ColorContext(PixelFormats.Bgra32);
-                return Copy(new ColorConvertedBitmap(frame, profiles[0], standard, PixelFormats.Bgra32), PixelFormats.Bgra32);
+                var bitmap = Copy(new ColorConvertedBitmap(frame, profiles[0], standard, PixelFormats.Bgra32), PixelFormats.Bgra32);
+                color = PhotoColor.Converted(PhotoColor.ProfileName(profiles[0]));
+                return bitmap;
             }
         }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or FileFormatException or System.Runtime.InteropServices.COMException)
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or FileFormatException
+            or InvalidOperationException or IOException or System.Runtime.InteropServices.COMException)
         {
-            // A malformed profile can be ignored while retaining the underlying image.
+            color = PhotoColor.Invalid;
         }
         return Copy(frame, PixelFormats.Bgra32);
     }

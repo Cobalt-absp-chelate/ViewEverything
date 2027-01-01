@@ -7,5 +7,9 @@ Native lens adaptation and license
 https://github.com/Oliverrr2424/webgl-apple-liquid-glass/tree/e8030bd0732bc91652e44b85f84e2ed7aa498679
 See LiquidGlass.txt for the MIT notice.
 
-FFmpeg is invoked only when separately installed. No FFmpeg binaries are bundled.
+FFmpeg and ffprobe (LGPL v3 or later) run as separate processes.
+See media/licenses/MediaRuntime.md and FFmpeg-8.1.4-Source.zip in this release.
+NAudio.Core and NAudio.WinMM 2.2.1, Copyright Mark Heath. See NAudio.txt.
+7-Zip 26.03, Copyright Igor Pavlov. See 7-Zip-LICENSE.txt for LGPL and unRAR terms.
+Source: https://www.7-zip.org/a/7z2603-src.tar.xz
 The Windows OCR engine uses locally installed recognition languages.

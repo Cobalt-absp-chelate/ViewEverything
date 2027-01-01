@@ -25,7 +25,7 @@ internal sealed partial class Workspace
             if(activeReader is ImageView standardImage)standardImage.FitCommands(width-host.Margin.Left-24);
             return;
         }
-        double left=IsQuick?235:287, right=IsQuick?402:193;
+        double left=IsQuick?235:287, right=IsQuick?440:193;
         var available=width-left-right;
         var natural=CurrentFile?.View switch{
             PdfView=>IsQuick&&!QuickEditing?372:568,

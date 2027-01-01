@@ -6,7 +6,7 @@
 ./native/Build.ps1
 ```
 
-脚本按 packages.lock.json 还原依赖，将自包含程序发布到 `native/obj/native-package`，生成 `native/release/ViewEverything-Portable-x64.zip`。使用 `-Offline` 可从本地缓存构建。使用 `-Install` 可将程序复制到当前用户的 `%LOCALAPPDATA%\Programs\ViewEverything`。安装向导见[打包说明](../packaging/README.md)。
+脚本按 packages.lock.json 还原依赖，将自包含程序发布到 `native/obj/native-package`，生成 `native/release/ViewEverything-Portable-x64.zip` 和 `FFmpeg-8.1.4-Source.zip`。首次构建会下载并校验[媒体组件](../packaging/MediaRuntime.md)。使用 `-Offline` 可从本地缓存构建。使用 `-Install` 可将程序复制到当前用户的 `%LOCALAPPDATA%\Programs\ViewEverything`。安装向导见[打包说明](../packaging/README.md)。
 
 ## 桌面交互测试
 
@@ -25,7 +25,7 @@ try {
 
 ## 格式识别
 
-`FileProbe` 读取最多 32 KiB 的文件头，压缩包和复合文档再检查内部结构。`Readers` 把检测结果传给查看器，统一管理 Windows 可注册的格式。测试包含错误后缀、无后缀、相似文件头、Unicode 文本、长 Markdown、3D 打印、表格和多页图表。
+`FileProbe` 读取约 32 KiB 的文件头，压缩包和复合文档再检查内部结构。`Readers` 把检测结果传给查看器，统一管理 Windows 可注册的格式。测试包含错误后缀、无后缀、相似文件头、Unicode 文本、长 Markdown、3D 打印、表格和多页图表。
 
 ## 界面
 

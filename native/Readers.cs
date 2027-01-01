@@ -23,8 +23,8 @@ internal static class Readers
         Add(Kind.Pdf,"pdf");
         Add(Kind.Office,"docx docm dotx dotm pptx pptm ppsx ppsm potx potm odt ott odp otp");
         Add(Kind.Text,"doc");
-        Add(Kind.Media,"wav mp3 wma flac aac m4a ogg opus mp4 m4v mov webm wmv avi mkv mpg mpeg");
-        Add(Kind.Archive,"zip jar apk rar 7z tar gz tgz bz2 tbz tbz2 xz txz nupkg vsix xpi whl war");
+        Add(Kind.Media,"wav mp3 wma flac aac m4a ogg opus mp4 m4v mov webm wmv avi mkv mpg mpeg m2ts mts h264 264 hevc h265 265");
+        foreach(var ext in ArchiveFormats.Extensions)map.Add(ext,Kind.Archive);
         Add(Kind.Book,"epub fb2 mobi prc cbz");
         Add(Kind.Rich,"rtf html htm xhtml shtml");
         Add(Kind.Model,"obj stl ply off dae glb gltf fbx 3ds 3mf amf blend x usd usdz usda usdc dxf ifc x3d ac ac3d ase lwo lxo b3d ms3d md2 md3 md5mesh pmx iqm assbin mesh");
@@ -42,7 +42,7 @@ internal static class Readers
     internal static IDocumentView Create(string path,bool preview,string ext)
     {
 
-        var kind=ext is ".gcode.3mf" or ".mesh.xml"?Kind.Model:Formats.GetValueOrDefault(ext);
+        var kind=ext==".ts"?Kind.Media:ext is ".gcode.3mf" or ".mesh.xml"?Kind.Model:Formats.GetValueOrDefault(ext);
         return kind switch{
             Kind.Photo=>new ImageView(path,preview,ext),
             Kind.Pdf=>new PdfView(path,preview),

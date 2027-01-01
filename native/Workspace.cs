@@ -20,33 +20,46 @@ using Forms=System.Windows.Forms;
 
 namespace ViewEverything.Native;
 
+internal enum ViewMode { Auto, Text, Hex }
+
 internal sealed class Document : IDisposable
 {
     internal string Path {get;}
-    internal IDocumentView? View;
+    IDocumentView? primary;
+    LargeTextView? raw;
+    internal ViewMode Mode {get;private set;}
+    internal IDocumentView? View=>raw??primary;
+    internal IDocumentView? SaveTarget=>primary;
     internal string Format {get;set;}="";
     internal string Name=>System.IO.Path.GetFileName(Path);
-    internal bool Dirty=>View?.IsDirty==true;
+    internal bool Dirty=>primary?.IsDirty==true;
     internal Workspace Owner;
     internal DateTime LastUse;
     internal Document(Workspace owner,string path){Path=path;Owner=owner;}
     internal FrameworkElement Activate()
     {
         LastUse=DateTime.UtcNow;
-        if(View==null){
+        if(Mode!=ViewMode.Auto)
+            return raw??=new LargeTextView(Path,true,forceHex:Mode==ViewMode.Hex,forceText:Mode==ViewMode.Text);
+        if(primary==null){
             try{
                 if(Format.Length==0)Format=FileProbe.Detect(Path);
-                View=Readers.Create(Path,Owner.IsQuick&&!Owner.QuickEditing,Format);
+                primary=Readers.Create(Path,Owner.IsQuick&&!Owner.QuickEditing,Format);
             }
-            catch(Exception e){View=new FailureView(Path,e);}
-            View.DirtyChanged+=Update;
+            catch(Exception e){primary=new FailureView(Path,e);}
+            primary.DirtyChanged+=Update;
         }
-        return (FrameworkElement)View;
+        return (FrameworkElement)primary;
     }
     void Update(object? sender,EventArgs e)=>Owner.RefreshTabs();
+    internal void SetMode(ViewMode mode){
+        raw?.Dispose();raw=null;
+        Mode=mode;
+    }
     public void Dispose(){
-        if(View==null)return;
-        View.DirtyChanged-=Update;View.Dispose();View=null;Format="";
+        raw?.Dispose();raw=null;
+        if(primary!=null){primary.DirtyChanged-=Update;primary.Dispose();primary=null;}
+        Format="";
     }
 }
 internal sealed class FailureView:DocumentView
@@ -315,6 +328,16 @@ internal sealed partial class Workspace : Window
     }
 
     internal void ShowQuick(string[] paths,Drawing.Rectangle source)=>ShowPreviewWindow(paths,source);
+    internal void SwitchView(ViewMode mode)
+    {
+        if(closing || CurrentFile is not {} doc || doc.Mode==mode)return;
+        slideTimer.Stop();sequence++;
+        ReleaseCommands();host.Child=null;
+        doc.SetMode(mode);
+        host.Child=doc.Activate();
+        RefreshTheme(true);
+        if(Theme.Motion)Theme.Reveal(host);
+    }
     internal void QuickEdit()=>QuickAction(null);
     internal void QuickAction(bool? rotateRight)
     {
@@ -332,13 +355,27 @@ internal sealed partial class Workspace : Window
     }
     void Promote()
     {
-        if(CurrentFile is not {} doc)return;
+        if(!IsQuick || closing || CurrentFile is not {} doc)return;
+        if(!File.Exists(doc.Path) && !QuickEditing)return;
+        slideTimer.Stop();sequence++;
+        App.CancelPendingPreview();
         if(QuickEditing){
             var editor=App.ActiveEditor??App.NewWindow();
             if(editor.FindFile(doc.Path)!=null)editor=App.NewWindow();
             editor.MoveHere(doc);
-        }else App.Open([doc.Path]);
+            App.Remember(doc.Path);App.PersistRecent();
+            return;
+        }
+        string? folder=(doc.SaveTarget as ArchiveView)?.CurrentFolder;
+        var mode=doc.Mode;
+        ForceClose();
+        App.Open([doc.Path]);
+        if(App.ActiveEditor is {} target && target.CurrentFile?.Path==doc.Path){
+            if(folder!=null && target.CurrentFile.SaveTarget is ArchiveView archive)archive.Navigate(folder);
+            if(mode!=ViewMode.Auto)target.SwitchView(mode);
+        }
     }
+
     void ShowOne(string path,string format="")
     {
         if(closing || !File.Exists(path))return;
@@ -480,7 +517,7 @@ internal sealed partial class Workspace : Window
             case Key.O:Pick(shift);break;
             case Key.N:App.NewWindow().Raise();break;
             case Key.W:if(CurrentFile!=null)CloseFile(CurrentFile);else Close();break;
-            case Key.S:if(CurrentFile?.View is {} v)_=v.SaveAsAsync();break;
+            case Key.S:if(CurrentFile?.SaveTarget is {} v)_=v.SaveAsAsync();break;
             case Key.I:FileInfoPanel();break;
             case Key.OemComma:ShowSettings();break;
             case Key.Tab:if(CurrentFile!=null)Select(Documents[(Documents.IndexOf(CurrentFile)+(shift?-1:1)+Documents.Count)%Documents.Count]);break;

@@ -23,7 +23,7 @@ internal sealed partial class Workspace
     FrameworkElement Lens(UIElement content,double radius=20,FrameworkElement? sample=null)
     {
         if(!Theme.Glass)return (FrameworkElement)content;
-        var lens=new GlassPanel {Source=sample??scene,Radius=radius,Clarity=App.Settings.transparency/100d,Child=content};
+        var lens=new GlassPanel {Source=sample??(CurrentFile?.View is ModelView model && model.Backdrop.Parent!=null && !model.DisplayingToolpath ? model.Backdrop : scene),Radius=radius,Clarity=App.Settings.transparency/100d,Child=content};
         lenses.Add(lens);return lens;
     }
     static StackPanel Row()=>new(){Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
@@ -52,7 +52,7 @@ internal sealed partial class Workspace
         var under=loaded&&!IsQuick&&!fullscreen&&(Theme.Glass||VerticalTabs&&!side)&&Documents.Count>1?39:0;
         var immersive=Theme.Glass&&CurrentFile?.View is IReadingSurface;
         scene.Background=Theme.Brush("Canvas");
-        if(Theme.Glass&&!fullscreen&&loaded)AddScrollEdge(top+under+15);
+        if(Theme.Glass&&!fullscreen&&loaded&&CurrentFile?.View is not ModelView)AddScrollEdge(top+under+15);
         tabOffset=under;
         if(loaded){
             host.Margin=fullscreen||immersive?new Thickness(0):new Thickness(side?200:0,top+under,0,0);
@@ -140,9 +140,10 @@ internal sealed partial class Workspace
             if(!QuickEditing && CurrentFile?.View is ImageView)
                 actions.Children.Add(Bare("\uE7AD","向左旋转 · 按住 Alt 向右旋转",()=>QuickAction(Keyboard.Modifiers.HasFlag(ModifierKeys.Alt))));
             var media=CurrentFile?.View is MediaView;
-            if(CurrentFile?.View is not (ArchiveView or BookView or FailureView))
+            if(CurrentFile is {Mode:ViewMode.Auto} && CurrentFile.View is not (ArchiveView or BookView or FailureView or ModelView or GCodeView or LargeTextView or DrawioView))
                 actions.Children.Add(Bare(QuickEditing?"\uE73E":media?"\uE8A7":"\uE70F",QuickEditing?"结束编辑":media?"修剪":"编辑与标记",QuickEdit));
             if(CurrentFile?.View is ImageView or PdfView)actions.Children.Add(Bare("\uE8D2","识别文字  Ctrl+Shift+T",()=>_=RecognizeAsync()));
+            actions.Children.Add(Bare("\uE712","更多",()=>QuickMenu(actions)));
             actions.Children.Add(Bare("\uE72D","共享",Share));
             actions.Children.Add(Ui.Action("打开",Promote));
         }else{
@@ -335,8 +336,20 @@ internal sealed partial class Workspace
         Entry(menu,"关闭",()=>CloseFile(d),"Ctrl+W");
         return menu;
     }
+    void ViewOptions(ContextMenu menu)
+    {
+        if(CurrentFile is not {} doc)return;
+        var group=new MenuItem{Header="查看方式",Icon=Ui.Glyph("\uE890",15)};
+        foreach(var (mode,label) in new[]{(ViewMode.Auto,"自动渲染"),(ViewMode.Text,"纯文本"),(ViewMode.Hex,"十六进制")}){
+            var item=new MenuItem{Header=label,IsCheckable=true,IsChecked=doc.Mode==mode};
+            item.Click+=(_,_)=>{if(CurrentFile==doc)SwitchView(mode);};
+            group.Items.Add(item);
+        }
+        menu.Items.Add(group);
+    }
     void QuickMenu(FrameworkElement anchor){
         var menu=new ContextMenu{PlacementTarget=anchor,Placement=PlacementMode.Bottom,FontSize=14};
+        ViewOptions(menu);
         Entry(menu,"索引表",ToggleGallery,"Ctrl+Enter");
         Entry(menu,slideTimer.IsEnabled?"暂停播放":"自动播放",()=>{if(slideTimer.IsEnabled)slideTimer.Stop();else slideTimer.Start();});
         Entry(menu,"全屏",FullScreen,"F11");
@@ -344,7 +357,7 @@ internal sealed partial class Workspace
             Entry(menu,"向左旋转",()=>QuickAction(false));
             Entry(menu,"向右旋转",()=>QuickAction(true));
         }
-        if(CurrentFile?.View is not (ArchiveView or BookView or FailureView))
+        if(CurrentFile is {Mode:ViewMode.Auto} && CurrentFile.View is not (ArchiveView or BookView or FailureView or ModelView or GCodeView or LargeTextView or DrawioView))
             Entry(menu,QuickEditing?"结束编辑":CurrentFile?.View is MediaView?"修剪":"编辑与标记",QuickEdit);
         if(CurrentFile?.View is ImageView or PdfView)Entry(menu,"识别文字",()=>_=RecognizeAsync(),"Ctrl+Shift+T");
         Entry(menu,"共享",Share);
@@ -359,6 +372,7 @@ internal sealed partial class Workspace
         if(CurrentFile is {} d){
             Entry(menu,"移至新窗口",()=>Detach(d,false));
             Entry(menu,"所有标签页",ToggleGallery);
+            ViewOptions(menu);
             menu.Items.Add(new Separator());
             Entry(menu,"在文件夹中显示",()=>RevealFile(d.Path));
             Entry(menu,"复制路径",()=>Clipboard.SetText(d.Path));

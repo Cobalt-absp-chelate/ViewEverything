@@ -24,6 +24,7 @@ internal static partial class Smoke
             picker.SelectedIndex=1;
             await WaitUntil(()=>view.TestProjectMesh,"all models");
             check(view.TestProjectMesh,"switch from plate to project mesh");
+            view.CheckCamera(check);
             picker.SelectedIndex=2;
             picker.SelectedIndex=4;
             picker.SelectedIndex=3;
@@ -135,6 +136,21 @@ internal static partial class Smoke
 
 internal sealed partial class ModelView
 {
+    internal void CheckCamera(Action<bool,string> check)
+    {
+
+        Orbit(0,0);
+        var up=model.Transform.Transform(new System.Windows.Media.Media3D.Vector3D(0,0,1));
+        var front=model.Transform.Transform(new System.Windows.Media.Media3D.Vector3D(0,-1,0));
+        check(up.Y>0 && Math.Abs(up.Z)<1e-8 && front.Z>0,"3MF front faces negative Y with Z up");
+        Orbit(0,90);
+        var back=model.Transform.Transform(new System.Windows.Media.Media3D.Vector3D(0,1,0));
+        up=model.Transform.Transform(new System.Windows.Media.Media3D.Vector3D(0,0,1));
+        check(back.Y>0 && up.Z>0 && Math.Abs(up.Y)<1e-8,"3MF top faces positive Z with Y up");
+        Orbit(-90,0);
+        check(model.Transform.Transform(new System.Windows.Media.Media3D.Vector3D(1,0,0)).Z>0,"3MF right faces positive X");
+        ResetCamera();
+    }
     internal bool TestPlateReady=>showingPath && plateJob==null && Layout.Children.Count>0 && Layout.Children[^1] is not TextBlock;
     internal bool TestProjectMesh=>!showingPath && meshes.Count>0 && plateJob==null;
     internal bool TestPlateImage=>plateJob==null && Layout.Children.OfType<Image>().Any(i=>i.Source!=null);

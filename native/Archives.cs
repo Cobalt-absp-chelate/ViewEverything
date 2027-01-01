@@ -1,191 +1,168 @@
-using System.Buffers;
 using System;
 using System.Collections.Generic;
+using System.Formats.Tar;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
-using SharpCompress.Archives;
-using SharpCompress.Common;
+using System.Threading;
+using K4os.Compression.LZ4.Streams;
 using SharpCompress.Compressors.BZip2;
 using SharpCompress.Compressors.Xz;
 using SharpCompress.IO;
-using SharpCompress.Readers;
+using SharpCompress.Providers.Default;
 
 namespace ViewEverything.Native;
 
-internal static class Archives
+internal static partial class Archives
 {
-    private const int EntryLimit = 10_000;
+    private const int PreviewLimit = 10_000;
+    internal sealed class PasswordException() : IOException("请检查压缩包密码。");
+    private static IOException Changed() => new("压缩包已更改，请重新打开。");
 
-    internal static (EntryRow[] entries, bool truncated, string revision) List(string source)
+    internal sealed record EntryRow(int id, string path, long? size, bool directory, bool extractable, bool encrypted=false)
     {
-        using var stream = File.OpenRead(source);
-        string revision = Revision(source, stream);
-        var entries = Read(source, stream, items => items.Take(EntryLimit + 1).Select(item => item.Info).ToArray());
-        return (entries.Length > EntryLimit ? entries[..EntryLimit] : entries, entries.Length > EntryLimit, revision);
+        public string DisplaySize => size is long n && !directory ? Ui.Size(n) : "—";
+        public string Type => directory ? "文件夹" : Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
     }
 
-    internal static void Extract(string source, string destination, EntryRow expected, string? revision, bool overwrite)
+    internal static (EntryRow[] entries, bool truncated, string revision) List(string source, string? password=null,
+        bool preview=false, CancellationToken cancellation=default)
     {
-        using var stream = File.OpenRead(source);
-        CheckRevision(source, stream, revision);
-        Read(source, stream, items =>
-        {
-            Candidate item = FindEntry(items, expected.id);
-            if (item.Info != expected)
-                throw new ArchiveChangedException();
+        using var file=File.OpenRead(source);
+        var rows=Read(file,password,preview,cancellation,null,null);
+        bool truncated=preview && rows.Length>PreviewLimit;
+        return (truncated ? rows[..PreviewLimit] : rows,truncated,Revision(file));
+    }
 
-            string directory = Path.GetDirectoryName(destination)!;
-            string temporary = Path.Combine(directory, $".ViewEverything-{Guid.NewGuid():N}.tmp");
-            bool created = false;
-            try
+    internal static void Extract(string source,string destination,EntryRow expected,string? revision,bool overwrite,
+        string? password=null,CancellationToken cancellation=default,IProgress<double>? progress=null)
+        => ExtractCore(source,destination,[expected],revision,password,cancellation,progress,true,overwrite);
+
+    internal static void ExtractMany(string source,string destination,IReadOnlyList<EntryRow> entries,string? revision,
+        string? password=null,CancellationToken cancellation=default,IProgress<double>? progress=null)
+        => ExtractCore(source,destination,entries,revision,password,cancellation,progress,false,false);
+
+    private static void ExtractCore(string source,string destination,IReadOnlyList<EntryRow> entries,string? revision,
+        string? password,CancellationToken cancellation,IProgress<double>? progress,bool single,bool overwrite)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var file=File.OpenRead(source);
+        if(Revision(file)!=revision)throw Changed();
+        var selected=entries.ToDictionary(e=>e.id);
+        if(selected.Count==0)return;
+        if(password==null && entries.Any(e=>e.encrypted))throw new PasswordException();
+        using var batch=new Batch(destination,entries,single,overwrite,cancellation,progress);
+        Read(file,password,false,cancellation,selected,batch);
+        batch.Commit();
+    }
+
+    private static string Revision(FileStream file)=>$"{file.Length}:{File.GetLastWriteTimeUtc(file.Name).Ticks}";
+
+    private static EntryRow[] Read(FileStream file,string? password,bool preview,CancellationToken token,
+        Dictionary<int,EntryRow>? selected,Batch? batch)
+    {
+        token.ThrowIfCancellationRequested();
+        Span<byte> head=stackalloc byte[32776];
+        var data=head[..file.ReadAtLeast(head,head.Length,false)];
+        string? kind=ArchiveFormats.Detect(data,file.Length);
+        if(kind==null && file.Length>=512)
+        {
+            file.Seek(-512,SeekOrigin.End);
+            file.ReadExactly(head[..512]);
+            kind=ArchiveFormats.DetectFooter(head[..512]);
+        }
+        if(kind==".rar" && data[6]==1)kind=".rar5";
+        file.Position=0;
+        if(kind is ".gz" or ".xz" or ".bz2" or ".zst" or ".lz4")
+            return ReadCompressed(file,kind,preview,token,selected,batch);
+        using var reader=new SevenReader(file,kind??"",password,token);
+        if(selected!=null)
+        {
+            foreach(var entry in selected.Values)
             {
-                using (var input = item.Open())
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    created = true;
-                    CopyEntry(input, output, expected.size);
-                }
-
-                File.Move(temporary, destination, overwrite);
-                created = false;
+                token.ThrowIfCancellationRequested();
+                if(reader.Row(entry.id)!=entry)throw Changed();
             }
-            finally
+            reader.Extract(selected,batch!);
+            return [];
+        }
+        int count=preview ? Math.Min(PreviewLimit+1,reader.Count) : reader.Count;
+        var rows=new List<EntryRow>(Math.Min(count,PreviewLimit));
+        for(int index=0;index<count;index++)
+        {
+            token.ThrowIfCancellationRequested();
+            rows.Add(reader.Row(index));
+        }
+        return rows.ToArray();
+    }
+
+    private static Stream Decode(FileStream file,string kind)
+    {
+        file.Position=0;
+        return kind switch
+        {
+            ".gz"=>new GZipStream(file,CompressionMode.Decompress,true),
+            ".bz2"=>BZip2Stream.Create(file,SharpCompress.Compressors.CompressionMode.Decompress,decompressConcatenated:true,leaveOpen:true),
+            ".xz"=>new XZStream(SharpCompressStream.CreateNonDisposing(file)),
+            ".lz4"=>LZ4Stream.Decode(file,leaveOpen:true),
+            _=>new ZStandardCompressionProvider().CreateDecompressStream(SharpCompressStream.CreateNonDisposing(file))
+        };
+    }
+
+    private static EntryRow[] ReadCompressed(FileStream file,string kind,bool preview,CancellationToken token,
+        Dictionary<int,EntryRow>? selected,Batch? batch)
+    {
+        Span<byte> first=stackalloc byte[512];
+        bool tar;
+        using(var probe=Decode(file,kind))
+            tar=probe.ReadAtLeast(first,512,false)==512 && ArchiveFormats.Detect(first,512)==".tar";
+        if(!tar)
+        {
+            var row=new EntryRow(0,Path.GetFileNameWithoutExtension(file.Name),null,false,true);
+            if(selected==null)return [row];
+            if(selected.Count!=1 || selected.GetValueOrDefault(0)!=row)throw Changed();
+            using var decoded=Decode(file,kind);
+            batch!.Copy(row,decoded);
+            return [];
+        }
+        using var input=Decode(file,kind);
+        using var reader=new TarReader(input);
+        var rows=new List<EntryRow>();
+        int id=0,remaining=selected?.Count??0;
+        while(reader.GetNextEntry() is {} entry)
+        {
+            token.ThrowIfCancellationRequested();
+            bool directory=entry.EntryType==TarEntryType.Directory;
+            bool valid=directory || entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile or TarEntryType.ContiguousFile;
+            var row=new EntryRow(id++,entry.Name,entry.Length,directory,valid);
+            if(selected==null)
             {
-                if (created)
-                    File.Delete(temporary);
+                rows.Add(row);
+                if(preview && rows.Count>PreviewLimit)break;
             }
-
-            return true;
-        });
-    }
-
-    private static void CopyEntry(Stream input, Stream output, long? expectedSize)
-    {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(81_920);
-        try
-        {
-            long total = 0;
-            int read;
-            while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+            else if(selected.TryGetValue(row.id,out var expected))
             {
-                if (expectedSize is long limit && read > limit - total)
-                    throw new InvalidDataException("The archive entry exceeds its recorded size.");
-
-                output.Write(buffer, 0, read);
-                total += read;
+                if(row!=expected)throw Changed();
+                if(!directory)batch!.Copy(row,entry.DataStream??Stream.Null);
+                if(--remaining==0)break;
             }
-
-            if (expectedSize.HasValue && total != expectedSize)
-                throw new InvalidDataException("The archive entry is incomplete.");
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+        if(remaining!=0)throw Changed();
+        return rows.ToArray();
     }
 
-    private static T Read<T>(string source, Stream stream, Func<IEnumerable<Candidate>, T> operation)
+    private static bool Reserved(string name)
     {
-        Span<byte> signature=stackalloc byte[6];
-        int count=stream.Read(signature);
-        stream.Position=0;
-        var header=signature[..count];
-        bool bz=header.StartsWith("BZh"u8),xz=header.StartsWith((ReadOnlySpan<byte>)[253,55,122,88,90,0]);
-        if (header.StartsWith((ReadOnlySpan<byte>)[31,139,8]) || ((bz || xz) && IsCompressedTar(stream,bz)))
-        {
-            using var reader = ReaderFactory.OpenReader(stream);
-            return operation(ReadSequential(source, reader));
-        }
-
-
-        if (bz)
-        {
-            if (!BZip2Stream.IsBZip2(stream))
-                throw new InvalidDataException("Invalid BZip2 stream.");
-            stream.Position = 0;
-            return operation([new Candidate(StreamEntry(source), () => BZip2Stream.Create(
-                stream, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true, leaveOpen: true))]);
-        }
-
-        if (xz)
-        {
-            if (!XZStream.IsXZStream(stream))
-                throw new InvalidDataException("Invalid XZ stream.");
-            stream.Position = 0;
-            return operation([new Candidate(StreamEntry(source), () => new XZStream(SharpCompressStream.CreateNonDisposing(stream)))]);
-        }
-
-        using var archive = ArchiveFactory.OpenArchive(stream);
-        return operation(archive.Entries.Select((item, id) => new Candidate(Describe(source, item, id), item.OpenEntryStream)));
+        string stem=name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
+            (stem.Length==4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && "0123456789¹²³".Contains(stem[3]));
     }
-
-    private static bool IsCompressedTar(Stream stream,bool bz)
-    {
-        try{
-            using Stream data=bz ? BZip2Stream.Create(stream,SharpCompress.Compressors.CompressionMode.Decompress,decompressConcatenated:true,leaveOpen:true)
-                : new XZStream(SharpCompressStream.CreateNonDisposing(stream));
-            Span<byte> block=stackalloc byte[262];
-            return data.ReadAtLeast(block,262,false)==262 && block[257..].SequenceEqual("ustar"u8);
-        }finally{stream.Position=0;}
-    }
-
-    private static IEnumerable<Candidate> ReadSequential(string source, IReader reader)
-    {
-        int id = 0;
-        while (reader.MoveToNextEntry())
-            yield return new Candidate(Describe(source, reader.Entry, id++), reader.OpenEntryStream);
-    }
-
-    private static Candidate FindEntry(IEnumerable<Candidate> items, int id)
-    {
-        if (id < 0 || id >= EntryLimit)
-            throw new InvalidDataException("Invalid archive entry.");
-        return items.ElementAtOrDefault(id) ?? throw new ArchiveChangedException();
-    }
-
-    private static EntryRow Describe(string source, IEntry entry, int id)
-    {
-        string path = string.IsNullOrEmpty(entry.Key)
-            ? Path.GetFileNameWithoutExtension(source)
-            : entry.Key;
-        bool extractable = !entry.IsDirectory && !entry.IsEncrypted && string.IsNullOrEmpty(entry.LinkTarget) &&
-            entry is not IArchiveEntry { IsComplete: false };
-        return new EntryRow(id, path, Math.Max(0, entry.Size), entry.IsDirectory, extractable);
-    }
-
-    private static EntryRow StreamEntry(string source) => new(0, Path.GetFileNameWithoutExtension(source), null, false, true);
 
     internal static string SuggestedName(string path)
     {
-        string leaf = path.Replace('\\', '/').Split('/').LastOrDefault() ?? "";
-        char[] invalid = Path.GetInvalidFileNameChars();
-        string name = new string(leaf.Select(c => invalid.Contains(c) ? '_' : c).Take(180).ToArray()).Trim(' ', '.');
-        if (name.Length == 0)
-            return "文件";
-
-        string stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();
-        if (stem is "CON" or "PRN" or "AUX" or "NUL" ||
-            (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && "123456789¹²³".Contains(stem[3])))
-        {
-            return "_" + name;
-        }
-
-        return name;
+        string leaf=Path.GetFileName(path.Replace('/','\\'));
+        var invalid=Path.GetInvalidFileNameChars();
+        string name=new string(leaf.Take(180).Select(c=>invalid.Contains(c)?'_':c).ToArray()).Trim(' ','.');
+        return name.Length==0?"文件":Reserved(name)?"_"+name:name;
     }
-
-    private static string Revision(string path, FileStream stream) => $"{stream.Length}:{File.GetLastWriteTimeUtc(path).Ticks}";
-
-    private static void CheckRevision(string path, FileStream stream, string? revision)
-    {
-        if (!string.Equals(Revision(path, stream), revision, StringComparison.Ordinal))
-            throw new ArchiveChangedException();
-    }
-
-    private sealed record Candidate(EntryRow Info, Func<Stream> Open);
-    internal sealed record EntryRow(int id, string path, long? size, bool directory, bool extractable)
-    {
-        public string DisplaySize => size is long n && !directory ? Ui.Size(n) : "—";
-        public string Type => directory?"文件夹":Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
-    }
-    private sealed class ArchiveChangedException : IOException;
 }

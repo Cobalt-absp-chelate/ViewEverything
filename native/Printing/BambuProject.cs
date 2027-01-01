@@ -180,7 +180,7 @@ internal sealed partial class ModelView
             plateJob=job;
             var token=job.Token;
             try{
-                spin.Stop();
+                StopMotion();
                 Tools.Children.Clear();
                 if(project.Items.Count>1){Tools.Children.Add(picker);Tools.Children.Add(Commands.Split());}
                 if(content!=null)Layout.Children.Remove(content);

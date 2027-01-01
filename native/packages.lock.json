@@ -20,6 +20,17 @@
         "resolved": "3.8.0",
         "contentHash": "kbUsldc5Fn9IKgzL2nr4VvN/mKqPqn8zGXUZpA7uL6svCA4psF+qMK519EhMvderpU4pAJoqk9DWpiSIkiZtXA=="
       },
+      "K4os.Compression.LZ4.Streams": {
+        "type": "Direct",
+        "requested": "[1.3.10, )",
+        "resolved": "1.3.10",
+        "contentHash": "Rl5BJTcV9F6C2kn70DAaCY9BKAP5DNbOIoU3QnmE/0eMWkxah//U9Gpskame1QEzJAP6XXmvo6Z/PgGF+S0/pQ==",
+        "dependencies": {
+          "K4os.Compression.LZ4": "1.3.10",
+          "K4os.Hash.xxHash": "1.0.8",
+          "System.IO.Pipelines": "11.0.0"
+        }
+      },
       "Magick.NET-Q8-x64": {
         "type": "Direct",
         "requested": "[15.1.2, )",
@@ -34,6 +45,15 @@
         "requested": "[0.41.3, )",
         "resolved": "0.41.3",
         "contentHash": "i3vSTyGpBGWbJB04aJ3cPJs0T3BV2e1nduW3EUHK/i+xUupYbym75iZPss/XjqhS5JlBErwQYnx7ofK3Zcsozg=="
+      },
+      "NAudio.WinMM": {
+        "type": "Direct",
+        "requested": "[2.2.1, )",
+        "resolved": "2.2.1",
+        "contentHash": "xFHRFwH4x6aq3IxRbewvO33ugJRvZFEOfO62i7uQJRUNW2cnu6BeBTHUS0JD5KBucZbHZaYqxQG8dwZ47ezQuQ==",
+        "dependencies": {
+          "NAudio.Core": "2.2.1"
+        }
       },
       "OpenMcdf": {
         "type": "Direct",
@@ -56,11 +76,27 @@
         "resolved": "0.50.12",
         "contentHash": "mWQN8nU4VTF0LMJSQsKLpMScgWzVuF9OE17r9y/kiXb6ssW2JIgWaCjWeNmD1Jt6N5u6Hs1aksJoRdLbb7jTcw=="
       },
+      "SharpSevenZip": {
+        "type": "Direct",
+        "requested": "[2.0.138, )",
+        "resolved": "2.0.138",
+        "contentHash": "uK+g4VCAXVw+wAkPR0diU7lyhQzjsYu5slDdJOkFqC4WVkU0mcDP4npA2EwCzkfnJk08YWzUrNB0iRS5efC8+g=="
+      },
       "SharpVectors": {
         "type": "Direct",
         "requested": "[1.8.6, )",
         "resolved": "1.8.6",
         "contentHash": "XXeffdyM6CRwW7n7RhNOwhmwnpJHZY1TjVmEQIzrd9xoJHZyDOXQA8gAw7tbI4iXnpezFD7XNuAuC0MhrOBrhA=="
+      },
+      "K4os.Compression.LZ4": {
+        "type": "Transitive",
+        "resolved": "1.3.10",
+        "contentHash": "l3g0kcCqfBexHwKj376uqYexxXZr/w0RpnhVR/Xu0w/B3tvbFG4hF5vyXJqkd6N8y8S7mrSe+0YOm07GbLlmmg=="
+      },
+      "K4os.Hash.xxHash": {
+        "type": "Transitive",
+        "resolved": "1.0.8",
+        "contentHash": "Wp2F7BamQ2Q/7Hk834nV9vRQapgcr8kgv9Jvfm8J3D0IhDqZMMl+a2yxUq5ltJitvXvQfB8W6K4F4fCbw/P6YQ=="
       },
       "Magick.NET.Core": {
         "type": "Transitive",
@@ -79,6 +115,16 @@
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection.Abstractions": "8.0.2"
         }
+      },
+      "NAudio.Core": {
+        "type": "Transitive",
+        "resolved": "2.2.1",
+        "contentHash": "GgkdP6K/7FqXFo7uHvoqGZTJvW4z8g2IffhOO4JHaLzKCdDOUEzVKtveoZkCuUX8eV2HAINqi7VFqlFndrnz/g=="
+      },
+      "System.IO.Pipelines": {
+        "type": "Transitive",
+        "resolved": "11.0.0",
+        "contentHash": "F3biHUDT5JWIKhEcZrRjKuYy7XGZOe3GOU2N6rSOQeZBx+Ko/PY7K+VaC3BwD+ofQ9k0MXIhEB7uqJSRkZAkQQ=="
       }
     },
     "net10.0-windows10.0.19041/win-x64": {

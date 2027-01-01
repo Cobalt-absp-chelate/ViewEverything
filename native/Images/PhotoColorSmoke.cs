@@ -1,0 +1,50 @@
+#if DEBUG
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using ImageMagick;
+
+namespace ViewEverything.Native;
+
+internal static class PhotoColorSmoke
+{
+    internal static async Task Check(string folder, Action<bool,string> check)
+    {
+        // The reference swatch is RGB 189,121,84. Expected values are from
+        // independent LittleCMS conversions with Display P3 and Rec.2020 profiles.
+        foreach (var (code,expected) in new[]{("12/13/6/1",new byte[]{76,117,200,137}),
+                                              ("9/14/6/1",new byte[]{91,123,227,137})})
+        {
+            byte[] pixel=[84,121,189,137];
+            Cicp.Parse(code)!.Value.ToSrgb(pixel,default);
+            check(pixel.AsSpan().SequenceEqual(expected),"NCLX RGB and alpha "+code);
+        }
+        foreach (int transfer in new[]{16,18})
+        {
+            byte[] ramp=new byte[256*4];
+            for (int i=0;i<256;i++)ramp.AsSpan(4*i,4).Fill((byte)i);
+            new Cicp(9,transfer).ToSrgb(ramp,default);
+            bool neutral=true;
+            for (int i=1;i<256;i++)
+            {
+                int n=4*i;
+                neutral &= ramp[n]>=ramp[n-4] && Math.Abs(ramp[n]-ramp[n+1])<=1
+                    && Math.Abs(ramp[n]-ramp[n+2])<=1 && ramp[n+3]==i;
+            }
+            check(neutral && ramp[0]==0 && ramp[^4]>245,"HDR to SDR neutral ramp "+transfer);
+        }
+
+        string path=Path.Combine(folder,"tagged-srgb.tiff");
+        using(var source=new MagickImage(new MagickColor("#bd7954"),8,8))
+        {
+            source.SetProfile(ImageInspection.SrgbProfile());
+            source.Write(path,MagickFormat.Tiff);
+        }
+        var picture=(await ImageRaster.ReadAsync(path,".tiff",default)).Pictures[0];
+        byte[] pixels=new byte[8*8*4];
+        picture.Bitmap.CopyPixels(pixels,32,0);
+        check(picture.Color?.Display=="ICC → sRGB" && Math.Abs(pixels[2]-189)<=1 &&
+              Math.Abs(pixels[1]-121)<=1 && Math.Abs(pixels[0]-84)<=1,"embedded sRGB ICC round trip");
+    }
+}
+#endif

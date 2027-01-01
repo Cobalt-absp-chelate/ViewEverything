@@ -31,13 +31,14 @@ $files = @{
 foreach ($item in $files.GetEnumerator()) {
     Copy-Item -LiteralPath (Join-Path $nuget $item.Value) -Destination (Join-Path $notice $item.Key)
 }
-foreach ($file in 'ViewEverything.exe','coreclr.dll','hostfxr.dll','PresentationFramework.dll','pdfium.dll','assimp.dll','Magick.Native-Q8-x64.dll','licenses\PDFium-162.0.8230-notices.zip','licenses\PDFsharp-6.2.4-LICENSE.txt','licenses\LiquidGlass.txt','licenses\OpenMcdf.txt','licenses\SharpCompress.txt') {
+foreach ($file in 'ViewEverything.exe','7z.dll','K4os.Compression.LZ4.Streams.dll','NAudio.WinMM.dll','licenses\7-Zip-LICENSE.txt','licenses\NAudio.txt','coreclr.dll','hostfxr.dll','PresentationFramework.dll','pdfium.dll','assimp.dll','Magick.Native-Q8-x64.dll','licenses\PDFium-162.0.8230-notices.zip','licenses\PDFsharp-6.2.4-LICENSE.txt','licenses\LiquidGlass.txt','licenses\OpenMcdf.txt','licenses\SharpCompress.txt') {
     if (!(Test-Path -LiteralPath (Join-Path $stage $file))) { throw "Missing $file" }
 }
 if ((Get-ChildItem -LiteralPath $stage -Recurse -Filter '*WebView2*') -or
     (Select-String -LiteralPath "$stage\ViewEverything.deps.json" -Pattern 'WebView2')) { throw 'Browser runtime found' }
 $release = Join-Path $root 'release'
 New-Item -ItemType Directory -Force $release | Out-Null
+& "$root\..\packaging\MediaRuntime.ps1" -Destination "$stage\media" -SourceArchive "$release\FFmpeg-8.1.4-Source.zip" -Offline:$Offline
 $zip = Join-Path $release 'ViewEverything-Portable-x64.zip'
 $tmp = $zip + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
 try {

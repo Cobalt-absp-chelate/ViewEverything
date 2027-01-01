@@ -10,34 +10,35 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
+
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 using Assimp;
 using Material=System.Windows.Media.Media3D.Material;
 using Color=System.Windows.Media.Color;
-using Point=System.Windows.Point;
+
 
 namespace ViewEverything.Native;
 
 internal sealed partial class ModelView:PrintDocument
 {
-    readonly Viewport3D viewport=new(){ClipToBounds=true};
-    readonly PerspectiveCamera camera=new(){FieldOfView=38,UpDirection=new Vector3D(0,1,0),NearPlaneDistance=.01,FarPlaneDistance=100000};
+    readonly Viewport3D viewport=new(){ClipToBounds=true,IsHitTestVisible=false};
+    readonly OrthographicCamera camera=new(){UpDirection=new Vector3D(0,1,0),Position=new Point3D(0,0,4),
+        LookDirection=new Vector3D(0,0,-1),NearPlaneDistance=.1,FarPlaneDistance=8};
     readonly Model3DGroup stage=new(),model=new();
-    readonly AxisAngleRotation3D pitch=new(new Vector3D(1,0,0),-13);
-    readonly AxisAngleRotation3D yaw=new(new Vector3D(0,1,0),24);
+    readonly AxisAngleRotation3D pitch=new(new Vector3D(1,0,0),22);
+    readonly AxisAngleRotation3D yaw=new(new Vector3D(0,1,0),-28);
+    readonly bool zUp;
+    internal Border Backdrop {get;}=new(){Background=new LinearGradientBrush(Color.FromRgb(247,249,250),Color.FromRgb(207,218,224),90)};
     readonly ComboBox parts=new(){Width=184,VerticalAlignment=VerticalAlignment.Center};
     readonly List<Piece> meshes=new();
     readonly Dictionary<int,Material> assigned=new();
-    readonly System.Windows.Threading.DispatcherTimer spin=new(){Interval=TimeSpan.FromMilliseconds(23)};
-    Point? drag;
-    double distance=4;
     double radius=1;
     Point3D center;
     int selected=-1;
     bool showingPath;
+    internal bool DisplayingToolpath=>showingPath;
     static readonly SemaphoreSlim Imports=new(1,1);
     record Piece(string Name,MeshGeometry3D Geometry,Material Surface);
 
@@ -46,11 +47,9 @@ internal sealed partial class ModelView:PrintDocument
         Tools.Children.Add(parts);
         parts.SelectionChanged+=(_,_)=>{selected=parts.SelectedIndex-1;Redraw();};
         Tools.Children.Add(Commands.Split());
-        Tool("正视",()=>Orbit(0,0));Tool("俯视",()=>Orbit(0,90));Tool("复位",()=>Orbit(24,-13));
-        Tool("自动旋转",()=>{if(spin.IsEnabled)spin.Stop();else spin.Start();});
-        spin.Tick+=(_,_)=>yaw.Angle+=.6;
-        Unloaded+=(_,_)=>spin.Stop();
-        Tools.Children.Add(Commands.Split());
+        zUp=detectedExtension is ".3mf" or ".gcode.3mf" or ".amf" or ".stl" or ".dxf";
+        Tool("正视",()=>Orbit(0,0));Tool("俯视",()=>Orbit(0,90));Tool("右视",()=>Orbit(-90,0));Tool("复位",ResetCamera);
+        Tool("自动旋转",ToggleSpin);
         Tool("放大",()=>Zoom(.8));Tool("缩小",()=>Zoom(1.25));
         if(!preview){
             var palette=new ComboBox{ItemsSource=new[]{"原始材质","陶瓷白","钴蓝","古铜","青碧","石墨"},SelectedIndex=0,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5,0,5,0)};
@@ -65,27 +64,16 @@ internal sealed partial class ModelView:PrintDocument
             Tool("导出视图",async()=>await SaveAsAsync());
             Tool("导出模型",async()=>await ExportMesh());
         }
-        var bg=new Grid{Background=new LinearGradientBrush(Color.FromRgb(247,249,250),Color.FromRgb(207,218,224),90)};
+        var bg=new Grid{Background=Brushes.Transparent};
+        bg.Children.Add(Backdrop);
         Layout.Children.Add(bg);bg.Children.Add(viewport);
         viewport.Camera=camera;
-        stage.Children.Add(new AmbientLight(Color.FromRgb(82,89,101)));
-        stage.Children.Add(new DirectionalLight(Color.FromRgb(226,221,209),new Vector3D(.6,-.8,-1)));
-        stage.Children.Add(new DirectionalLight(Color.FromRgb(92,116,145),new Vector3D(-1,.35,.7)));
+        stage.Children.Add(new AmbientLight(Color.FromRgb(107,111,118)));
+        stage.Children.Add(new DirectionalLight(Color.FromRgb(162,161,159),new Vector3D(.6,-.8,-1)));
+        stage.Children.Add(new DirectionalLight(Color.FromRgb(99,110,127),new Vector3D(-1,.35,.7)));
         stage.Children.Add(model);
         viewport.Children.Add(new ModelVisual3D{Content=stage});
-        bg.MouseDown+=(_,e)=>{if(e.ClickCount==2){Orbit(24,-13);return;}drag=e.GetPosition(bg);bg.CaptureMouse();};
-        bg.MouseMove+=(_,e)=>{
-            if(drag is not Point old)return;
-            var current=e.GetPosition(bg);var delta=current-old;drag=current;
-            if(e.RightButton==MouseButtonState.Pressed||Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)){
-                camera.Position+=new Vector3D(-delta.X,delta.Y,0)*(distance/Math.Max(1,bg.ActualWidth)*.68);
-            }else{
-                yaw.Angle+=delta.X*.55;pitch.Angle=Math.Clamp(pitch.Angle+delta.Y*.5,-180,180);
-            }
-        };
-        bg.MouseUp+=(_,_)=>{drag=null;bg.ReleaseMouseCapture();};
-        bg.LostMouseCapture+=(_,_)=>drag=null;
-        bg.MouseWheel+=(_,e)=>Zoom(e.Delta>0?.86:1/.86);
+        BindCamera(bg);
         Notice("正在读取模型…");
         if(detectedExtension is ".3mf" or ".gcode.3mf"){
             _=Run(()=>OpenProject(bg,detectedExtension));
@@ -130,19 +118,16 @@ internal sealed partial class ModelView:PrintDocument
         var group=new Transform3DGroup();
         group.Children.Add(new TranslateTransform3D(-center.X,-center.Y,-center.Z));
         group.Children.Add(new ScaleTransform3D(1/radius,1/radius,1/radius));
+        if(zUp)group.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1,0,0),-90)));
         group.Children.Add(new RotateTransform3D(yaw));group.Children.Add(new RotateTransform3D(pitch));
-        model.Transform=group;Orbit(yaw.Angle,pitch.Angle);
+        model.Transform=group;
+        Orbit(yaw.Angle,pitch.Angle);
         Notice($"{model.Children.Count:N0} 个部件   ·   {count:N0} 个三角面   ·   {bounds.SizeX:G4} × {bounds.SizeY:G4} × {bounds.SizeZ:G4}");
     }
-    void Orbit(double y,double p){
-        yaw.Angle=y;pitch.Angle=p;distance=4.5;
-        camera.LookDirection=new Vector3D(0,0,-1);camera.Position=new Point3D(0,0,distance);
-    }
-    void Zoom(double ratio){distance=Math.Clamp(distance*ratio,.14,90);camera.Position=new Point3D(camera.Position.X,camera.Position.Y,distance);}
     static Material Surface(Brush color)
     {
         var group=new MaterialGroup();
-        group.Children.Add(new DiffuseMaterial(color));group.Children.Add(new SpecularMaterial(Theme.Paint("#53788792"),36));group.Freeze();return group;
+        group.Children.Add(new DiffuseMaterial(color));group.Children.Add(new SpecularMaterial(Theme.Paint("#28405260"),24));group.Freeze();return group;
     }
 
     static List<Piece> Load(string path,string ext,CancellationToken token)
@@ -154,8 +139,8 @@ internal sealed partial class ModelView:PrintDocument
         assimp.SetIOSystem(io);
         Assimp.Scene data;
         try{
-            data=assimp.ImportFile(io.Primary,PostProcessSteps.Triangulate|PostProcessSteps.JoinIdenticalVertices|PostProcessSteps.GenerateSmoothNormals|PostProcessSteps.PreTransformVertices|PostProcessSteps.FlipUVs);
-        }catch(AssimpException)when(ext is ".usd" or ".usda" or ".usdz"){return ReadAsciiUsd(path,ext);}
+            data=assimp.ImportFile(io.Primary,PostProcessSteps.Triangulate|PostProcessSteps.JoinIdenticalVertices|PostProcessSteps.PreTransformVertices|PostProcessSteps.FlipUVs);
+        }catch(AssimpException)when(ext is ".usd" or ".usda" or ".usdz"){return ReadAsciiUsd(path,ext,token);}
         var result=new List<Piece>();
         foreach(var m in data.Meshes){
             token.ThrowIfCancellationRequested();
@@ -166,6 +151,7 @@ internal sealed partial class ModelView:PrintDocument
             if(m.HasTextureCoords(0))mesh.TextureCoordinates=new PointCollection(m.TextureCoordinateChannels[0].Select(v=>new Point(v.X,v.Y)));
             mesh.TriangleIndices=new Int32Collection(m.Faces.Where(f=>f.IndexCount==3).SelectMany(f=>f.Indices));
             if(mesh.TriangleIndices.Count==0)continue;
+            if(!m.HasNormals || ext==".stl")mesh=WithNormals(mesh,token);
             mesh.Freeze();
             Brush brush=Theme.Paint("#96B4C6");
             if(m.MaterialIndex>=0&&m.MaterialIndex<data.MaterialCount){
@@ -186,7 +172,7 @@ internal sealed partial class ModelView:PrintDocument
         }
         return result;
     }
-    static List<Piece> ReadAsciiUsd(string path,string ext)
+    static List<Piece> ReadAsciiUsd(string path,string ext,CancellationToken token)
     {
         using var file=File.OpenRead(path);
         using var archive=ext==".usdz"?new ZipArchive(file,ZipArchiveMode.Read,true):null;
@@ -213,7 +199,7 @@ internal sealed partial class ModelView:PrintDocument
                 }
                 cursor+=n;
             }
-            if(geometry.TriangleIndices.Count>0){geometry.Freeze();result.Add(new Piece(block.Split('"').ElementAtOrDefault(1)??"网格",geometry,Surface(Theme.Paint("#99BAC6"))));}
+            if(geometry.TriangleIndices.Count>0){geometry=WithNormals(geometry,token);geometry.Freeze();result.Add(new Piece(block.Split('"').ElementAtOrDefault(1)??"网格",geometry,Surface(Theme.Paint("#99BAC6"))));}
         }return result;
     }
 
@@ -226,7 +212,11 @@ internal sealed partial class ModelView:PrintDocument
     }
     async Task ExportMesh(){
         if(meshes.Count==0)return;
-        var rotation=new Transform3DGroup();rotation.Children.Add(new RotateTransform3D(yaw.Clone()));rotation.Children.Add(new RotateTransform3D(pitch.Clone()));rotation.Freeze();
+        var rotation=new Transform3DGroup();
+        if(zUp)rotation.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1,0,0),-90)));
+        rotation.Children.Add(new RotateTransform3D(yaw.Clone()));rotation.Children.Add(new RotateTransform3D(pitch.Clone()));
+        if(zUp)rotation.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1,0,0),90)));
+        rotation.Freeze();
         var chosen=meshes.Where((_,i)=>selected<0||selected==i).ToArray();
         var origin=center;
         await Export(Ui.Name(FilePath,"-副本.obj"),stream=>Task.Run(()=>{
@@ -244,7 +234,7 @@ internal sealed partial class ModelView:PrintDocument
             }
         }));
     }
-    public override void Dispose(){plateJob?.Cancel();spin.Stop();model.Children.Clear();meshes.Clear();base.Dispose();}
+    public override void Dispose(){plateJob?.Cancel();StopMotion();model.Children.Clear();meshes.Clear();base.Dispose();}
 
     sealed class LocalFiles(string source,string extension):IOSystem
     {

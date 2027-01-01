@@ -14,7 +14,7 @@ using Microsoft.Win32;
 
 namespace ViewEverything.Native;
 
-internal sealed class MediaView : ToolbarDocument
+internal sealed partial class MediaView : ToolbarDocument
 {
     private readonly record struct Edits(string Start, string End, int Rotation);
 
@@ -73,6 +73,10 @@ internal sealed class MediaView : ToolbarDocument
     private Edits saved = new("", "", 0);
 
     readonly string extension;
+    readonly Image decoded=new(){Stretch=Stretch.Uniform,IsHitTestVisible=false,Visibility=Visibility.Collapsed};
+    VideoStream? stream;
+    MediaTools.Metadata metadata;
+    double playbackRate=1;
     public MediaView(string path, bool preview,string format) : base(path, preview)
     {
         source = Path.GetFullPath(path);
@@ -99,7 +103,11 @@ internal sealed class MediaView : ToolbarDocument
         speed.SelectedIndex = 2;
         speed.SelectionChanged += (_, _) =>
         {
-            if (speed.SelectedItem is ComboBoxItem { Tag: double value }) player.SpeedRatio = value;
+            if (speed.SelectedItem is ComboBoxItem { Tag: double value }){
+                playbackRate=value;
+                if(stream==null)player.SpeedRatio=value;
+                else if(playing)stream.Seek(position,true,value);
+            }
         };
         AutomationProperties.SetName(speed, "播放速度");
         Tools.Children.Add(speed);
@@ -165,6 +173,8 @@ internal sealed class MediaView : ToolbarDocument
         audioCover = BuildAudioCover();
         player.LayoutTransform = rotation;
         screen.Children.Add(player);
+        decoded.LayoutTransform=rotation;
+        screen.Children.Add(decoded);
         screen.Children.Add(audioCover);
         screen.Children.Add(caption);
         screen.Focusable = true;
@@ -183,6 +193,7 @@ internal sealed class MediaView : ToolbarDocument
         };
         player.MediaFailed += (_, _) =>
         {
+            if(disposed || stream!=null)return;
             failed = true;
             ready = false;
             playing = false;
@@ -267,8 +278,9 @@ internal sealed class MediaView : ToolbarDocument
         }
 
         opened = true;
-        Open(source);
         if (MediaTools.CanProbe) await Run(ProbeSource);
+        if(disposed)return;
+        if(stream==null)Open(source);
         if (!Preview && video) await Run(LoadAssociatedSubtitles);
     }
 
@@ -284,7 +296,31 @@ internal sealed class MediaView : ToolbarDocument
         {
             var details = await MediaTools.ReadMetadata(source, Lifetime.Token);
             if (disposed) return;
+            metadata=details;
             if (details.HasVideo || details.HasAudio) video = details.HasVideo;
+            if(video && MediaTools.Available && details.Width>0 && details.Height>0){
+                stream=new VideoStream(source,details,decoded,()=>{
+                    playing=false;clock.Stop();
+                    SetPosition(duration>0?duration:stream?.Position??position);
+                    UpdateControls();
+                },message=>{
+                    if(disposed)return;
+                    System.Diagnostics.Debug.WriteLine(message);
+                    playing=false;clock.Stop();
+                    stream?.Dispose();stream=null;
+                    decoded.Visibility=Visibility.Collapsed;
+                    player.Visibility=Visibility.Visible;
+                    Open(source);
+                });
+                stream.Volume(player.IsMuted?0:volume.Value);
+                decoded.Visibility=Visibility.Visible;player.Visibility=Visibility.Collapsed;
+                durationLabel.ToolTip=details.Description;
+                var info=Ui.Icon("\uE946","视频信息",()=>Notice(Status.Text==details.Description?"":details.Description));
+                Tools.Children.Add(info);
+                ready=true;
+                ReportSize(new Size(details.Width,details.Height));
+                if(IsLoaded)stream.Seek(0,false,playbackRate);
+            }
             if (duration <= 0) SetDuration(details.Seconds);
             UpdateStage();
             UpdateControls();
@@ -378,7 +414,8 @@ internal sealed class MediaView : ToolbarDocument
     private void Play()
     {
         if (!ready || disposed || !IsLoaded) return;
-        player.Play();
+        if(stream!=null)stream.Seek(position,true,playbackRate);
+        else player.Play();
         playing = true;
         clock.Start();
         UpdateControls();
@@ -388,7 +425,7 @@ internal sealed class MediaView : ToolbarDocument
     {
         if (ready)
         {
-            player.Pause();
+            if(stream!=null)stream.Stop();else player.Pause();
             if (playing) SyncPosition();
         }
         playing = false;
@@ -399,11 +436,11 @@ internal sealed class MediaView : ToolbarDocument
     private void SyncPosition()
     {
         if (!ready) return;
-        double value = player.Position.TotalSeconds;
+        double value = stream?.Position??player.Position.TotalSeconds;
         if (stopAt is double endTime && value >= endTime)
         {
             stopAt = null;
-            player.Pause();
+            if(stream!=null)stream.Stop();else player.Pause();
             playing = false;
             clock.Stop();
             MoveTo(endTime, resetRange: false);
@@ -417,7 +454,8 @@ internal sealed class MediaView : ToolbarDocument
     {
         double target = Math.Clamp(seconds, 0, Math.Max(duration, 0));
         if (resetRange) stopAt = null;
-        if (ready) player.Position = TimeSpan.FromSeconds(target);
+        if(ready && stream!=null)stream.Seek(target,playing,playbackRate,debounce:true);
+        else if (ready) player.Position = TimeSpan.FromSeconds(target);
         SetPosition(target);
     }
 
@@ -439,7 +477,11 @@ internal sealed class MediaView : ToolbarDocument
         UpdateMute();
     }
 
-    private void UpdateMute() => SetIcon(mute, player.IsMuted || player.Volume <= 0 ? "\uE74F" : "\uE767", player.IsMuted || player.Volume <= 0 ? "取消静音" : "静音");
+    private void UpdateMute()
+    {
+        stream?.Volume(player.IsMuted?0:volume.Value);
+        SetIcon(mute, player.IsMuted || player.Volume <= 0 ? "\uE74F" : "\uE767", player.IsMuted || player.Volume <= 0 ? "取消静音" : "静音");
+    }
 
     private bool trimRequested;
     internal bool IsTrimming => range.IsVisible && trimTrack.IsVisible;
@@ -557,7 +599,7 @@ internal sealed class MediaView : ToolbarDocument
         string? destination = SavePath("导出选段", video ? "MP4 视频|*.mp4" : "WAV 音频|*.wav", "-选段", extension);
         if (destination is null) return false;
         bool result = await Process("正在导出选段…",
-            token => MediaTools.ExportClip(source, destination, video, first, last, edits.Rotation, token));
+            token => MediaTools.ExportClip(source, destination, video, first, last, edits.Rotation, token,video?metadata.Filter:""));
         if (result)
         {
             saved = edits;
@@ -573,7 +615,7 @@ internal sealed class MediaView : ToolbarDocument
         double frameTime = Math.Clamp(position, 0, Math.Max(0, duration - 0.05));
         string? destination = SavePath("保存当前帧", "PNG 图像|*.png", "-" + MarkTime(frameTime).Replace(':', '-'), ".png");
         if (destination is null) return;
-        if (await Process("正在保存当前帧…", token => MediaTools.ExportFrame(source, destination, frameTime, (int)rotation.Angle, token)))
+        if (await Process("正在保存当前帧…", token => MediaTools.ExportFrame(source, destination, frameTime, (int)rotation.Angle, token,metadata.Filter)))
             Notice("已保存 " + Path.GetFileName(destination));
     }
 
@@ -699,6 +741,7 @@ internal sealed class MediaView : ToolbarDocument
         if (disposed) return;
         disposed = true;
         clock.Stop();
+        stream?.Dispose();stream=null;
         player.Close();
         player.Source = null;
         base.Dispose();
@@ -730,7 +773,7 @@ internal sealed class MediaView : ToolbarDocument
     private static string ClockTime(double seconds) => TimeSpan.FromSeconds(seconds).ToString(seconds < 3600 ? @"m\:ss" : @"h\:mm\:ss");
     private static string MarkTime(double seconds) => TimeSpan.FromSeconds(seconds).ToString(seconds < 3600 ? @"m\:ss\.fff" : @"h\:mm\:ss\.fff");
     private static bool IsVideoExtension(string extension) => extension is
-        ".mp4" or ".m4v" or ".mov" or ".wmv" or ".webm" or ".mkv" or ".avi" or ".mpeg" or ".mpg" or ".ogv" or ".ts" or ".m2ts";
+        ".mp4" or ".m4v" or ".mov" or ".wmv" or ".webm" or ".mkv" or ".avi" or ".mpeg" or ".mpg" or ".ogv" or ".ts" or ".m2ts" or ".h264" or ".hevc";
 
     private static void SetIcon(Button button, string glyph, string label)
     {

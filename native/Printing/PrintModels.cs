@@ -14,8 +14,9 @@ namespace ViewEverything.Native;
 internal sealed partial class ModelView
 {
     private const int FaceBudget=2_000_000;
-    private static Piece Part(string name,MeshGeometry3D geometry,string? rgb=null)
+    private static Piece Part(string name,MeshGeometry3D geometry,CancellationToken token,string? rgb=null,bool mirrored=false)
     {
+        geometry=BuildNormals(geometry,token,mirrored);
         geometry.Freeze();
         return new Piece(name,geometry,Surface(Theme.Paint(rgb??"#82A9BF")));
     }
@@ -30,7 +31,7 @@ internal sealed partial class ModelView
         if(count>FaceBudget)throw new InvalidDataException("STL 三角面数量超出预览范围。");
         int size=(int)count*3;
         var points=new Point3DCollection(size);
-        var indices=new Int32Collection(size);
+
         Span<byte> facet=stackalloc byte[50];
         for(int i=0;i<count;i++){
             if((i&2047)==0)token.ThrowIfCancellationRequested();
@@ -38,10 +39,12 @@ internal sealed partial class ModelView
             for(int j=12;j<48;j+=12){
                 float x=BitConverter.ToSingle(facet[j..]),y=BitConverter.ToSingle(facet[(j+4)..]),z=BitConverter.ToSingle(facet[(j+8)..]);
                 if(!float.IsFinite(x+y+z))throw new InvalidDataException("无效的 STL 顶点。");
-                indices.Add(points.Count);points.Add(new Point3D(x,y,z));
+                points.Add(new Point3D(x,y,z));
             }
         }
-        return Part(Path.GetFileNameWithoutExtension(path),new MeshGeometry3D{Positions=points,TriangleIndices=indices});
+        var piece=Part(Path.GetFileNameWithoutExtension(path),new MeshGeometry3D{Positions=points},token);
+        if(piece.Geometry.TriangleIndices.Count==0)throw new InvalidDataException("STL 文件缺少有效三角面。");
+        return piece;
     }
 
     private sealed record Instance(string File,string Id,Matrix3D Transform);
@@ -126,8 +129,9 @@ internal sealed partial class ModelView
                         positions.Add(v);
                     }
                 }
-                result.Add(Part(project?.Names.GetValueOrDefault(objectId)??part.Name,
-                    new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces},project?.Colors.GetValueOrDefault(objectId)));
+                var piece=Part(project?.Names.GetValueOrDefault(objectId)??part.Name,
+                    new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces},token,project?.Colors.GetValueOrDefault(objectId),transform.Determinant<0);
+                if(piece.Geometry.TriangleIndices.Count!=0)result.Add(piece);
             }
             foreach(var instance in part.Components)Expand(instance,transform,depth+1,objectId);
         }

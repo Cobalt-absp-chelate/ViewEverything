@@ -7,7 +7,7 @@ param(
     [string] $Output,
 
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$')]
-    [string] $Version = '1.2.0',
+    [string] $Version = '1.3.0',
 
     [string] $Compiler = $env:INNO_SETUP_COMPILER,
 
