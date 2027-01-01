@@ -70,6 +70,7 @@ internal sealed partial class Workspace
         if(Theme.Glass){
             if(reader is PdfView)toolbar.Resources[typeof(Button)]=Application.Current.FindResource("GlassCommand");
             commandIsland=Lens(commandHost,24);
+            commandIsland.Visibility=Visibility.Hidden;
             commandIsland.HorizontalAlignment=HorizontalAlignment.Center;
             commandIsland.Margin=new Thickness(14,top,14,0);
             ArrangeCommands();
@@ -91,7 +92,12 @@ internal sealed partial class Workspace
     void CommandHeightChanged(object sender,SizeChangedEventArgs args)
     {
         if(!ReferenceEquals(sender,commandIsland))return;
-        if(Theme.Glass&&inlineCommands&&args.NewSize.Height>60)ArrangeCommands();
+        if(Theme.Glass){
+            bool populated=args.NewSize.Width>24 && args.NewSize.Height>12;
+            commandIsland.Visibility=populated?Visibility.Visible:Visibility.Hidden;
+            if(!populated){activeReader?.SetTopInset(56+tabOffset);return;}
+            if(inlineCommands&&args.NewSize.Height>60)ArrangeCommands();
+        }
         SetSafeArea(args.NewSize.Height);
     }
     void SetSafeArea(double height)

@@ -405,41 +405,15 @@ internal sealed class LargeTextView : ToolbarDocument
             long length = stream.Length;
             byte[] head = new byte[Math.Min(48 * 1024L, length)];
             stream.ReadExactly(head);
-            var sample = head.AsSpan();
-            int bom = sample.StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? 65001
-                : sample.StartsWith(new byte[] { 0xff, 0xfe }) ? 1200 : sample.StartsWith(new byte[] { 0xfe, 0xff }) ? 1201 : 0;
-            int page = requested switch { 1 => 65001, 2 => 54936, 3 => 1200, 4 => 1201, 5 => 1252, _ => bom };
-            bool binary = requested == 6;
-            if (page == 0 && !binary)
-            {
-                int evenZeros = 0, oddZeros = 0, controls = 0;
-                for (int i = 0; i < head.Length; i++)
-                {
-                    if (head[i] == 0)
-                    {
-                        if ((i & 1) == 0) evenZeros++;
-                        else oddZeros++;
-                    }
-                    if (head[i] < 32 && head[i] is not (9 or 10 or 12 or 13)) controls++;
-                }
-                if (oddZeros >= sample.Length / 7 && oddZeros > evenZeros * 7 && oddZeros > 4) page = 1200;
-                else if (evenZeros >= sample.Length / 7 && evenZeros > oddZeros * 7 && evenZeros > 4) page = 1201;
-                else if (evenZeros + oddZeros > 0 || controls > Math.Max(12, sample.Length / 45)) binary = true;
-                else
-                {
-                    try { new UTF8Encoding(false, true).GetDecoder().GetCharCount(sample, false); page = 65001; }
-                    catch (DecoderFallbackException) { page = 54936; }
-                }
-            }
-            if (page == 0) page = 65001;
-            return new TextIndex(path, Encoding.GetEncoding(page), !binary && bom == page ? page == 65001 ? 3 : 2 : 0, binary, length);
+            var result = TextCodec.Probe(head, requested);
+            return new TextIndex(path, result.Encoding, result.Skip, result.Hex, length);
         }
 
         internal void Build(IProgress<bool> progress, CancellationToken token)
         {
             long row = 0, start = preamble, widest = 120;
             bool cr = false;
-            int unit = codec.CodePage is 1200 or 1201 ? 2 : 1;
+            int unit = codec.CodePage switch {1200 or 1201 => 2, 12000 or 12001 => 4, _ => 1};
             using var stream = OpenRead(path);
             stream.Position = preamble;
             byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
@@ -466,6 +440,9 @@ internal sealed class LargeTextView : ToolbarDocument
                             }
                             character = buffer[i];
                         }
+                        else if (unit == 4) character = codec.CodePage == 12000
+                            ? System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i))
+                            : System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(buffer.AsSpan(i));
                         else character = codec.CodePage == 1200 ? buffer[i] | buffer[i + 1] << 8 : buffer[i] << 8 | buffer[i + 1];
                         long at = position + i;
                         if (cr)

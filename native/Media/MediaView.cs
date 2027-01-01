@@ -72,10 +72,11 @@ internal sealed class MediaView : ToolbarDocument
     private string? playbackCopy;
     private Edits saved = new("", "", 0);
 
-    public MediaView(string path, bool preview) : base(path, preview)
+    readonly string extension;
+    public MediaView(string path, bool preview,string format) : base(path, preview)
     {
         source = Path.GetFullPath(path);
-        string extension = Path.GetExtension(source).ToLowerInvariant();
+        extension = format;
         video = IsVideoExtension(extension);
 
         play = Tool("播放", TogglePlayback, "空格");
@@ -238,7 +239,7 @@ internal sealed class MediaView : ToolbarDocument
         title.TextAlignment = TextAlignment.Center;
         title.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
         title.Margin = new Thickness(0, 16, 0, 4);
-        var format = Ui.Label(Path.GetExtension(source).TrimStart('.').ToUpperInvariant(), 12);
+        var format = Ui.Label(extension.TrimStart('.').ToUpperInvariant(), 12);
         format.TextAlignment = TextAlignment.Center;
         format.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         var cover = new StackPanel

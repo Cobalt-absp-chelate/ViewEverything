@@ -77,9 +77,12 @@ public sealed partial class ImageView : UserControl, IDocumentView
     private EditState? materializedState;
     private Point[][]? signature;
 
-    public ImageView(string path, bool preview)
+    private readonly string detectedExtension;
+
+    public ImageView(string path, bool preview, string detectedExtension)
     {
         this.path = path;
+        this.detectedExtension = detectedExtension;
         this.preview = preview;
         Focusable = false;
         BuildContextMenu();
@@ -230,12 +233,12 @@ public sealed partial class ImageView : UserControl, IDocumentView
         try
         {
             CancellationToken cancellation = lifetime.Token;
-            var loaded = await ImageRaster.ReadAsync(path, cancellation);
+            var loaded = await ImageRaster.ReadAsync(path, detectedExtension, cancellation);
             if (disposed)
                 return;
             document = loaded;
             renderLimited = loaded.Limited;
-            string extension = Path.GetExtension(path).ToLowerInvariant();
+            string extension = detectedExtension;
             tiffMode = loaded.Pictures.Count > 1 && extension is ".tif" or ".tiff";
             if (tiffMode)
             {
@@ -251,7 +254,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
             Status(loaded.Limited ? "图片帧数或总尺寸过大，已载入部分帧。" : "");
             if (preview && loaded.Animated)
                 StartPlayback();
-            imageProperties = await Task.Run(() => ImageInspection.Metadata(path), cancellation);
+            imageProperties = await Task.Run(() => ImageInspection.Metadata(path, detectedExtension), cancellation);
         }
         catch (OperationCanceledException) when (disposed)
         {
@@ -459,7 +462,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
             return false;
         var state = edits.Current;
         var formats = ImageRaster.ExportFormats;
-        string extension = Path.GetExtension(path).ToLowerInvariant();
+        string extension = detectedExtension;
         string canonical = currentPageOnly ? ".png" : extension switch { ".tif" => ".tiff", ".jpeg" or ".jfif" => ".jpg", _ => extension };
         int index = Array.FindIndex(formats, format => format.Extension == canonical);
         bool multipage = document?.Pictures.Count > 1;

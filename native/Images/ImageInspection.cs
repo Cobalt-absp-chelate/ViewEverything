@@ -11,12 +11,12 @@ namespace ViewEverything.Native;
 
 internal static class ImageInspection
 {
-    internal static (string Label, string Value)[] Metadata(string path)
+    internal static (string Label, string Value)[] Metadata(string path, string detectedExtension)
     {
         var result = new List<(string Label, string Value)>();
         try
         {
-            string extension = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+            string extension = detectedExtension.TrimStart('.').ToUpperInvariant();
             result.Add(("格式", extension.Length > 0 ? extension : "图像"));
             result.Add(("文件大小", $"{new FileInfo(path).Length:N0} 字节"));
             using var file = File.OpenRead(path);

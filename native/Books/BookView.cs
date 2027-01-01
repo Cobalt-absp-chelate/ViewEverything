@@ -30,8 +30,10 @@ internal sealed class BookView : DocumentView, IReadingSurface
     public Size? NaturalPageSize { get; private set; }
     public event Action<Size>? PageSizeAvailable;
 
-    public BookView(string path, bool preview) : base(path, preview)
+    readonly string format;
+    public BookView(string path, bool preview,string format) : base(path, preview)
     {
+        this.format=format;
         var navigation = ReadingCommands.Group(Tools);
         back = ReadingCommands.Icon(navigation, "\uE76B", "上一章", () => Choose(reader.Current - 1), "Alt+←");
         AutomationProperties.SetName(choices, "章节");
@@ -87,9 +89,9 @@ internal sealed class BookView : DocumentView, IReadingSurface
 
     private async Task OpenBook()
     {
-        Notice("正在读取电子书…");
+
         var token = Lifetime.Token;
-        BookPackage loaded = await Task.Run(() => BookPackage.Open(FilePath, token), token);
+        BookPackage loaded = await Task.Run(() => BookPackage.Open(FilePath, token,format), token);
         token.ThrowIfCancellationRequested();
         book = loaded;
         string[] labels = new string[book.Chapters.Count];
@@ -98,6 +100,11 @@ internal sealed class BookView : DocumentView, IReadingSurface
         choices.ItemsSource = labels;
         settingChoice = false;
 
+        if(format==".md"){
+            ReadingCommands.Label(back,"上一节","Alt+←");
+            ReadingCommands.Label(next,"下一节","Alt+→");
+            if(export!=null)ReadingCommands.Label(export,"导出本节文本","Ctrl+S");
+        }
         if (book.Comic)
         {
             ReadingCommands.Label(back, "上一页", "Alt+←");

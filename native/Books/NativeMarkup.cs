@@ -112,6 +112,10 @@ internal static class NativeMarkup
                 }
             }
 
+            if(tag=="input" && value.Contains("checkbox",StringComparison.OrdinalIgnoreCase)){
+                open[^1].Children.Add(new MarkupNode("#text",value.Contains("checked",StringComparison.OrdinalIgnoreCase)?"☑ ":"☐ "));
+                continue;
+            }
             var parsed = new MarkupNode(tag);
             foreach (Match attribute in Attributes.Matches(value[end..^1]))
             {
@@ -399,6 +403,7 @@ internal static class NativeMarkup
                 "a" when link is not null && node.Attribute("href") is { Length: > 0 } href => Link(href, link),
                 _ => new Span()
             };
+            if(node.Name is "mark" or "code")span.SetResourceReference(TextElement.BackgroundProperty,"Selection");
             WriteInlines(node.Children, span.Inlines, depth + 1);
             if (Blocks.Contains(node.Name)) span.Inlines.Add(new LineBreak());
             Anchor(node, span);

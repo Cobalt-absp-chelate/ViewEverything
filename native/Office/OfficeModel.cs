@@ -84,23 +84,23 @@ internal sealed partial class OfficeModel : IDisposable
     private const int MaxSlides = 240;
     private int blockCount;
 
-    private OfficeModel(string path, CancellationToken token)
+    private OfficeModel(string path, CancellationToken token,string format)
     {
         this.token = token;
-        Kind = Path.GetExtension(path).ToLowerInvariant() switch
+        Kind = format switch
         {
-            ".docx" => OfficeKind.Word,
-            ".odt" => OfficeKind.Writer,
-            ".pptx" => OfficeKind.PowerPoint,
-            ".odp" => OfficeKind.Impress,
+            ".docx" or ".docm" or ".dotx" or ".dotm" => OfficeKind.Word,
+            ".odt" or ".ott" => OfficeKind.Writer,
+            ".pptx" or ".pptm" or ".ppsx" or ".ppsm" or ".potx" or ".potm" => OfficeKind.PowerPoint,
+            ".odp" or ".otp" => OfficeKind.Impress,
             _ => throw new NotSupportedException("不支持这种办公文档格式。")
         };
         Package = new OfficePackage(path);
     }
 
-    internal static OfficeModel Load(string path, CancellationToken token)
+    internal static OfficeModel Load(string path, CancellationToken token,string format)
     {
-        var model = new OfficeModel(path, token);
+        var model = new OfficeModel(path, token,format);
         try
         {
             switch (model.Kind)

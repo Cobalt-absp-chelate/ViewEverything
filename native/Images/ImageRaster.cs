@@ -61,14 +61,14 @@ internal static class ImageRaster
     // LibRaw and HEVC may retain large native buffers until the current frame finishes.
     private static readonly SemaphoreSlim PhotoDecode = new(1, 1);
 
-    internal static async Task<Loaded> ReadAsync(string path, CancellationToken cancellation)
+    internal static async Task<Loaded> ReadAsync(string path, string extension, CancellationToken cancellation)
     {
-        bool photo = PhotoFormats.Contains(Path.GetExtension(path));
+        bool photo = PhotoFormats.Contains(extension);
         if (photo)
             await PhotoDecode.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
-            return await Task.Run(() => Read(path, cancellation), cancellation).ConfigureAwait(false);
+            return await Task.Run(() => Read(path, extension, cancellation), cancellation).ConfigureAwait(false);
         }
         finally
         {
@@ -77,10 +77,10 @@ internal static class ImageRaster
         }
     }
 
-    internal static Loaded Read(string path, CancellationToken cancellation)
+    private static Loaded Read(string path, string extension, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        string extension = Path.GetExtension(path);
+
         bool photo = PhotoFormats.Contains(extension);
         if (photo || extension.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
             extension.Equals(".webp", StringComparison.OrdinalIgnoreCase))
@@ -214,7 +214,7 @@ internal static class ImageRaster
         using var file = File.OpenRead(path);
         using var reader = XmlReader.Create(file, new XmlReaderSettings
         {
-            DtdProcessing = DtdProcessing.Prohibit,
+            DtdProcessing = DtdProcessing.Ignore,
             XmlResolver = null,
             MaxCharactersInDocument = 16_000_000
         });

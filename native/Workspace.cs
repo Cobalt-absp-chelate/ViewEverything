@@ -24,6 +24,7 @@ internal sealed class Document : IDisposable
 {
     internal string Path {get;}
     internal IDocumentView? View;
+    internal string Format {get;set;}="";
     internal string Name=>System.IO.Path.GetFileName(Path);
     internal bool Dirty=>View?.IsDirty==true;
     internal Workspace Owner;
@@ -33,7 +34,10 @@ internal sealed class Document : IDisposable
     {
         LastUse=DateTime.UtcNow;
         if(View==null){
-            try{View=Readers.Create(Path,Owner.IsQuick&&!Owner.QuickEditing);}
+            try{
+                if(Format.Length==0)Format=FileProbe.Detect(Path);
+                View=Readers.Create(Path,Owner.IsQuick&&!Owner.QuickEditing,Format);
+            }
             catch(Exception e){View=new FailureView(Path,e);}
             View.DirtyChanged+=Update;
         }
@@ -42,7 +46,7 @@ internal sealed class Document : IDisposable
     void Update(object? sender,EventArgs e)=>Owner.RefreshTabs();
     public void Dispose(){
         if(View==null)return;
-        View.DirtyChanged-=Update;View.Dispose();View=null;
+        View.DirtyChanged-=Update;View.Dispose();View=null;Format="";
     }
 }
 internal sealed class FailureView:DocumentView
@@ -86,7 +90,7 @@ internal sealed partial class Workspace : Window
     [DllImport("user32.dll")]static extern nint GetAncestor(nint window,uint flags);
     [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(nint h,int key,ref int value,int size);
 
-    internal Workspace(bool quick)
+    internal Workspace(bool quick,bool openingFile=false)
     {
         IsQuick=quick;
         Title=quick?"快速预览":"ViewEverything";
@@ -129,13 +133,14 @@ internal sealed partial class Workspace : Window
         PreviewKeyDown+=Keys;
 
         Closed+=(_,_)=>{
-            StopGeometry();ReleaseCommands();recognition?.Cancel();idle.Stop();slideTimer.Stop();host.Child=null;
+            dismissDeadline.Stop();StopGeometry();ReleaseCommands();recognition?.Cancel();idle.Stop();slideTimer.Stop();host.Child=null;
             foreach(var d in Documents)d.Dispose();Documents.Clear();
         };
         slideTimer.Tick+=(_,_)=>Step(1);
         idle.Tick+=(_,_)=>TrimIdle();
-        if(!quick)idle.Start();
-        RefreshTheme(true);
+        if(quick)return;
+        idle.Start();
+        if(!openingFile)RefreshTheme(true);
     }
 
     internal void Raise()
@@ -165,7 +170,7 @@ internal sealed partial class Workspace : Window
         host.Child=d.Activate();
         if(previous!=d){
             RefreshTheme(true);
-            Theme.Reveal(host);
+            if(!IsQuick || IsVisible)Theme.Reveal(host);
             TrimIdle();
         }
         else RefreshTabs();
@@ -192,7 +197,8 @@ internal sealed partial class Workspace : Window
         closeStarted=closing=true;
         if(!forced&&!CanClose())e.Cancel=true;
         base.OnClosing(e);
-        if(e.Cancel){closeStarted=closing=forced=false;return;}
+        dismissDeadline.Stop();
+        if(e.Cancel){closeStarted=closing=forced=false;root.IsHitTestVisible=true;return;}
         StopGeometry();
         sequence++;
         slideTimer.Stop();
@@ -333,7 +339,7 @@ internal sealed partial class Workspace : Window
             editor.MoveHere(doc);
         }else App.Open([doc.Path]);
     }
-    void ShowOne(string path)
+    void ShowOne(string path,string format="")
     {
         if(closing || !File.Exists(path))return;
         sequence++;
@@ -343,9 +349,12 @@ internal sealed partial class Workspace : Window
         latestSize=null;userSized=false;
         host.Child=null;CurrentFile=null;
         foreach(var d in Documents)d.Dispose();
-        Documents.Clear();Add(path);
+        Documents.Clear();
+        var next=QueueFile(path);
+        next.Format=format;
+        Select(next);
         if(IsVisible&&!fullscreen&&WindowState==WindowState.Normal)
-            AnimateBounds(DesiredFrame(activeReader?.NaturalPageSize??GuessPage(path)),175);
+            AnimateBounds(DesiredFrame(activeReader?.NaturalPageSize??GuessPage(CurrentFile?.View)),125);
     }
     int pendingSteps;
     bool navigating;
@@ -370,16 +379,26 @@ internal sealed partial class Workspace : Window
                     .Order(StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
                         System.Globalization.CompareOptions.NumericOrdering|System.Globalization.CompareOptions.IgnoreCase)).ToArray());
             }
-            await Task.Delay(24);
+            await Dispatcher.Yield(DispatcherPriority.Background);
             var ordered=selectedFiles??directory!;
             if(closing || seq!=sequence || ordered.Length==0 || pendingSteps==0)return;
             int index=Array.FindIndex(ordered,p=>string.Equals(path,p,StringComparison.OrdinalIgnoreCase));
-            int stride=Math.Sign(pendingSteps);
-            int start=(index+pendingSteps%ordered.Length+2*ordered.Length)%ordered.Length;
-            for(int j=0;j<ordered.Length;j++){
-                var next=ordered[(start+stride*j+ordered.Length)%ordered.Length];
-                if(!File.Exists(next))continue;
-                if(!string.Equals(path,next,StringComparison.OrdinalIgnoreCase))ShowOne(next);
+            while(!closing && seq==sequence && pendingSteps!=0){
+                int steps=pendingSteps;
+                var found=await Task.Run(()=>{
+                    int stride=Math.Sign(steps);
+                    int start=(index+steps%ordered.Length+2*ordered.Length)%ordered.Length;
+                    for(int j=0;j<ordered.Length;j++){
+                        var next=ordered[(start+stride*j+ordered.Length)%ordered.Length];
+                        if(!File.Exists(next))continue;
+                        if(string.Equals(path,next,StringComparison.OrdinalIgnoreCase))break;
+                        try{return (Path:next,Format:FileProbe.Detect(next));}
+                        catch(Exception e) when(e is not OutOfMemoryException){return (Path:next,Format:"");}
+                    }
+                    return (Path:"",Format:"");
+                });
+                if(steps!=pendingSteps)continue;
+                if(!closing && seq==sequence && found.Path.Length>0)ShowOne(found.Path,found.Format);
                 return;
             }
         }catch(Exception error) when(error is IOException or UnauthorizedAccessException or ArgumentException){
@@ -402,10 +421,12 @@ internal sealed partial class Workspace : Window
         if(!CanClose())return;
         closing=true;sequence++;slideTimer.Stop();
         root.IsHitTestVisible=false;
+        dismissDeadline.Start();
+        if(!Theme.Motion || WindowState==WindowState.Minimized){FinishDismiss();return;}
         if(fullscreen)FullScreen();
         if(WindowState!=WindowState.Normal)WindowState=WindowState.Normal;
         MinWidth=90;MinHeight=64;
-        AnimateBounds(origin,140);
+        if(!closeStarted && IsVisible)AnimateBounds(origin,108);
     }
     internal void ToggleMediaFullscreen()=>FullScreen();
     void FullScreen()

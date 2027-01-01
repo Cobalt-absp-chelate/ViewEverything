@@ -83,6 +83,17 @@ internal sealed class Desktop : Application
 #if DEBUG
         if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
 #endif
+        _=Listen();
+        if(background)StartTray();
+        else{
+            Open(files);
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,StartTray);
+        }
+    }
+
+    void StartTray()
+    {
+        if(exiting||Dispatcher.HasShutdownStarted)return;
         peek=new Peek(Preview,TogglePreview,()=>pendingPreview!=null || Quick is {IsVisible:true, IsClosing:false}, hwnd=>Quick?.IsPreviewTarget(hwnd)==true);
         peek.Configure(Settings.enabled?Settings.shortcut:"");
         var menu=new Forms.ContextMenuStrip();
@@ -93,8 +104,6 @@ internal sealed class Desktop : Application
         menu.Items.Add("退出",null,(_,_)=>Quit());
         tray=new Forms.NotifyIcon {Visible=true,Icon=Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="ViewEverything",ContextMenuStrip=menu};
         tray.DoubleClick+=(_,_)=>Open([]);
-        _=Listen();
-        if(!background)Open(files);
     }
 
     async Task Listen()
@@ -110,9 +119,9 @@ internal sealed class Desktop : Application
         }
     }
 
-    internal Workspace NewWindow()
+    internal Workspace NewWindow(bool openingFile=false)
     {
-        var window=new Workspace(false);
+        var window=new Workspace(false,openingFile);
         Editors.Add(window);
         ActiveEditor=window;
         window.Activated+=(_,_)=>ActiveEditor=window;
@@ -141,7 +150,7 @@ internal sealed class Desktop : Application
             if(!File.Exists(path))continue;
             if(known.TryGetValue(path,out var found))last=found;
             else{
-                if(current==null||split&&current.Documents.Count>0)current=NewWindow();
+                if(current==null||split&&current.Documents.Count>0)current=NewWindow(openingFile:true);
                 last=queued=current.QueueFile(path);
                 Remember(path);
             }

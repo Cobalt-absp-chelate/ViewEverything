@@ -89,12 +89,12 @@ internal sealed class CommandRail : Panel
     {
         if (viewport.Content is not FrameworkElement content) return new Size();
         var unconstrained = new Size(double.PositiveInfinity, constraint.Height);
-        content.Measure(unconstrained);
-        naturalWidth = content.DesiredSize.Width;
+        viewport.Measure(unconstrained);
+        naturalWidth = Math.Max(viewport.DesiredSize.Width,content.DesiredSize.Width);
         var width = Math.Min(constraint.Width, naturalWidth);
         back.Measure(unconstrained);
         forward.Measure(unconstrained);
-        viewport.Measure(new Size(width - (NeedsArrows(width) ? 2 * ArrowSpace : 0), constraint.Height));
+        if(width<naturalWidth)viewport.Measure(new Size(width - (NeedsArrows(width) ? 2 * ArrowSpace : 0), constraint.Height));
         return new Size(width, Math.Min(constraint.Height, Math.Max(content.DesiredSize.Height, back.DesiredSize.Height)));
     }
 

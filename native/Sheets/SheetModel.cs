@@ -112,6 +112,7 @@ internal sealed class SheetData(string name)
     internal HashSet<CellAddress> CalculatedCells { get; } = [];
     internal int RowCount { get; private set; }
     internal int ColumnCount { get; private set; }
+    internal bool Partial { get; set; }
     internal string? Part { get; set; }
 
     internal void Observe(int row, int column)
@@ -159,7 +160,7 @@ internal sealed class SheetData(string name)
     }
 }
 
-internal sealed class SheetBook
+internal sealed partial class SheetBook
 {
     private const int MaxPopulatedCells = 4_000_000;
     private DateTime _lastWrite;
@@ -168,7 +169,7 @@ internal sealed class SheetBook
     internal string Path { get; }
     internal string Extension { get; }
     internal IReadOnlyList<SheetData> Sheets { get; }
-    internal bool Delimited => Extension is ".csv" or ".tsv";
+    internal bool Delimited => SheetFormats.IsDelimited(Extension);
     internal bool NativeXlsx { get; }
     internal string? WorkbookPart { get; }
     internal bool Date1904 { get; }
@@ -201,83 +202,106 @@ internal sealed class SheetBook
         foreach (var sheet in Sheets) sheet.AcceptChanges();
     }
 
-    internal static SheetBook Open(string path, CancellationToken cancellation)
+    internal static SheetBook Open(string path, CancellationToken cancellation, bool preview = false, string? detectedExtension = null)
     {
-        string extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
-        List<SheetData> sheets = extension == ".ods" ? ReadOds(path, cancellation) : ReadExcel(path, extension, cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        string extension = detectedExtension ?? FileProbe.Detect(path);
+        var limits = new ReadBudget(preview);
+        List<SheetData> sheets = extension switch
+        {
+            ".ods" or ".ots" or ".fods" => ReadOds(path, extension, limits, cancellation),
+            ".jsonl" or ".ndjson" => [ReadJsonLines(path, limits, cancellation)],
+            ".dbf" => [ReadDbf(path, limits, cancellation)],
+            _ => ReadExcel(path, extension, limits, cancellation)
+        };
         if (sheets.Count == 0) sheets.Add(new SheetData("工作表1"));
         string? workbook = null;
         bool date1904 = false;
-        if (extension == ".xlsx")
+        if (extension is ".xlsx" or ".xlsm" or ".xltx" or ".xltm" && !sheets.Any(sheet => sheet.Partial))
         {
             using var archive = ZipFile.OpenRead(path);
             (workbook, date1904) = SheetPackage.ReadMetadata(archive, sheets, cancellation);
+            // Only preserve the original package for a like-for-like XLSX export.
+            if (extension != ".xlsx") workbook = null;
         }
         return new SheetBook(path, extension, sheets, workbook, date1904);
     }
 
-    private static List<SheetData> ReadExcel(string path, string extension, CancellationToken cancellation)
+    private static List<SheetData> ReadExcel(string path, string extension, ReadBudget limits, CancellationToken cancellation)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        using IExcelDataReader reader = extension is ".csv" or ".tsv"
+        bool delimited = SheetFormats.IsDelimited(extension);
+        using IExcelDataReader reader = delimited
             ? ExcelReaderFactory.CreateCsvReader(stream, new ExcelReaderConfiguration
             {
                 TrimWhiteSpace = false,
-                AnalyzeInitialCsvRows = 0,
+                AnalyzeInitialCsvRows = limits.Preview ? 64 : 0,
                 FallbackEncoding = Encoding.GetEncoding(54936),
-                AutodetectSeparators = extension == ".tsv" ? ['\t'] : [',', ';', '\t', '|']
+                AutodetectSeparators = extension switch
+                {
+                    ".tsv" or ".tab" => ['\t'],
+                    ".psv" => ['|'],
+                    ".ssv" => [';', ' ', '\t'],
+                    _ => [',', ';', '\t', '|']
+                }
             })
             : ExcelReaderFactory.CreateReader(stream);
         var sheets = new List<SheetData>();
-        int cells = 0;
         do
         {
             cancellation.ThrowIfCancellationRequested();
             var sheet = new SheetData(string.IsNullOrEmpty(reader.Name) ? $"工作表{sheets.Count + 1}" : reader.Name);
+            sheets.Add(sheet);
             int row = 0;
             while (reader.Read())
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (row >= CellAddress.MaxRows || reader.FieldCount > CellAddress.MaxColumns)
-                    throw new IOException("工作表大小超过 XLSX 支持的行列范围。");
+                if (!limits.Include(sheet, row, reader.FieldCount)) return sheets;
                 for (int col = 0; col < reader.FieldCount; col++)
                 {
                     object? value = reader.GetValue(col);
                     if (value == null || value == DBNull.Value) continue;
-                    if (++cells > MaxPopulatedCells) throw new IOException("工作簿包含超过 400 万个有效单元格。");
+                    if (!limits.Reserve(sheet, value)) return sheets;
                     string? format = value is string ? null : reader.GetNumberFormatString(col);
                     sheet.Load(new CellAddress(row, col), new SheetValue(value, Format: format));
                 }
-                if (extension is ".csv" or ".tsv") sheet.Observe(row, Math.Max(reader.FieldCount - 1, 0));
+                if (delimited) sheet.Observe(row, Math.Max(reader.FieldCount - 1, 0));
                 row++;
             }
-            sheets.Add(sheet);
         } while (reader.NextResult());
         return sheets;
     }
 
-    private static List<SheetData> ReadOds(string path, CancellationToken cancellation)
+    private static List<SheetData> ReadOds(string path, string extension, ReadBudget limits, CancellationToken cancellation)
     {
-        using var file = ZipFile.OpenRead(path);
-        var entry = file.GetEntry("content.xml") ?? throw new IOException("找不到 ODS 工作簿内容。");
-        var xml = SheetPackage.LoadXml(entry);
+        using var file = extension == ".fods" ? null : ZipFile.OpenRead(path);
+        using var input = file == null ? File.OpenRead(path) :
+            file.GetEntry("content.xml")?.Open() ?? throw new IOException("找不到 ODS 工作簿内容。");
+        using var reader = XmlReader.Create(input, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 128L * 1024 * 1024
+        });
         XNamespace table = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
         XNamespace office = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
         XNamespace text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
         var sheets = new List<SheetData>();
-        int cells = 0;
-        var workbook = xml.Descendants(office + "spreadsheet").FirstOrDefault();
-        foreach (var element in workbook?.Elements(table + "table") ?? [])
+        if (!reader.ReadToFollowing("spreadsheet", office.NamespaceName))
+            throw new InvalidDataException("找不到工作表。");
+        using var workbook = reader.ReadSubtree();
+        while (workbook.ReadToFollowing("table", table.NamespaceName))
         {
             cancellation.ThrowIfCancellationRequested();
-            var sheet = new SheetData((string?)element.Attribute(table + "name") ?? $"工作表{sheets.Count + 1}");
+            var sheet = new SheetData(workbook.GetAttribute("name", table.NamespaceName) ?? $"工作表{sheets.Count + 1}");
+            sheets.Add(sheet);
             int row = 0;
-            foreach (var rowElement in element.Descendants(table + "table-row")
-                .Where(candidate => candidate.Ancestors(table + "table").FirstOrDefault() == element))
+            using var rowsReader = workbook.ReadSubtree();
+            while (rowsReader.ReadToFollowing("table-row", table.NamespaceName))
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (row >= CellAddress.MaxRows) break;
+                using var rowReader = rowsReader.ReadSubtree();
+                var rowElement = XElement.Load(rowReader, LoadOptions.PreserveWhitespace);
                 int rows = Repeats(rowElement, table + "number-rows-repeated", CellAddress.MaxRows - row);
                 int column = 0;
                 foreach (var col in rowElement.Elements())
@@ -298,31 +322,32 @@ internal sealed class SheetBook
                     };
                     if (data != null)
                     {
-                        if ((long)cells + (long)rows * columns > MaxPopulatedCells)
-                            throw new IOException("工作簿包含超过 400 万个有效单元格。");
+                        var value = new SheetValue(data, Format: type == "percentage" ? "0.00%" : null);
                         for (int dy = 0; dy < rows; dy++)
-                        for (int dx = 0; dx < columns; dx++)
-                            sheet.Load(new CellAddress(row + dy, column + dx), new SheetValue(data, Format: type == "percentage" ? "0.00%" : null));
-                        cells += rows * columns;
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            if (!limits.Include(sheet, row + dy, column + columns) || !limits.Reserve(sheet, data, columns)) return sheets;
+                            for (int dx = 0; dx < columns; dx++)
+                                sheet.Load(new CellAddress(row + dy, column + dx), value);
+                        }
                     }
                     column += columns;
                 }
                 row += rows;
             }
-            sheets.Add(sheet);
         }
         return sheets;
 
         string ParagraphText(XElement paragraph)
         {
             var output = new StringBuilder();
-            foreach (var node in paragraph.Nodes())
+            foreach (var node in paragraph.DescendantNodes())
             {
                 if (node is XText plain) output.Append(plain.Value);
                 else if (node is XElement child && child.Name == text + "s") output.Append(' ', Repeats(child, text + "c", 32767));
                 else if (node is XElement tab && tab.Name == text + "tab") output.Append('\t');
                 else if (node is XElement line && line.Name == text + "line-break") output.Append('\n');
-                else if (node is XElement nested) output.Append(ParagraphText(nested));
+                if (output.Length > 4_194_304) throw new IOException("单元格内容过长。");
             }
             return output.ToString();
         }

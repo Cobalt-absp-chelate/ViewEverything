@@ -246,7 +246,7 @@ internal sealed partial class Workspace
             close.Height=24;close.MinHeight=0;close.Width=24;close.Margin=new Thickness(0);
             close.Opacity=selected?1:0;
             DockChild(row,close,Dock.Right);
-            var type=Ui.Glyph(FileGlyph(d.Path),15);type.Margin=new Thickness(0,0,8,0);type.Foreground=Theme.Brush(selected?"Accent":"Muted");
+            var type=Ui.Glyph(Readers.Glyph(d.Format),15);type.Margin=new Thickness(0,0,8,0);type.Foreground=Theme.Brush(selected?"Accent":"Muted");
             DockChild(row,type,Dock.Left);
             var title=Ui.Label((d.Dirty?"•  ":"")+d.Name,13,selected?FontWeights.SemiBold:FontWeights.Normal);title.Foreground=Theme.Brush("Ink");
             row.Children.Add(title);box.Child=row;
@@ -264,11 +264,6 @@ internal sealed partial class Workspace
         }
         if(!VerticalTabs||tabs.Orientation==Orientation.Horizontal)tabs.Children.Add(Bare("\uE710","打开新标签  Ctrl+O",()=>Pick()));
     }
-    static string FileGlyph(string path)=>Path.GetExtension(path).ToLowerInvariant() switch{
-        ".pdf"=>"\uEA90",".png" or ".jpg" or ".jpeg" or ".webp" or ".gif"=>"\uEB9F",
-        var ext when PhotoFormats.Contains(ext)=>"\uEB9F",
-        ".mp4" or ".mov" or ".mkv"=>"\uE714",".mp3" or ".flac" or ".wav"=>"\uE8D6",
-        ".zip" or ".7z" or ".rar"=>"\uF012",".xlsx" or ".csv" or ".xls"=>"\uE80A",_=>"\uE8A5"};
     static void Entry(ContextMenu menu,string label,Action action,string hint="",bool enabled=true)
     {
         var item=new MenuItem{Header=label,InputGestureText=hint,IsEnabled=enabled};

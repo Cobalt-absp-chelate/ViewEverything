@@ -66,7 +66,14 @@ internal static partial class Smoke
         }
         using(var file=File.Create(image))encoder.Save(file);
         var documents=ReaderFixtures.Generate(folder,encoder);
+        check(FileProbe.Detect(log)==".txt","numeric log stays text");
+        check(FileProbe.Detect(binary)==".bin","binary detection");
         var sequence=new[]{log,binary}.Concat(documents).Append(image).ToArray();
+        foreach(var original in documents.Append(image)){
+            var disguised=Path.Combine(folder,"renamed.txt");
+            File.Copy(original,disguised,true);
+            check(FileProbe.Detect(disguised)==Path.GetExtension(original),"header "+Path.GetExtension(original));
+        }
         var bounds=new System.Drawing.Rectangle(50,100,48,48);
         foreach(bool preview in new[]{false,true}){
             if(preview)app.Preview(sequence,bounds);
@@ -93,6 +100,10 @@ internal static partial class Smoke
                 var scroll = candidate ?? throw new InvalidOperationException("Missing reader scroll view.");
                 await Task.Delay(390);
                 string ext=Path.GetExtension(path);
+                if(ext==".log"&&!preview){
+                    check(Visuals<CommandRail>(window).Any(r=>r.IsVisible && r.ActualWidth>100),"log toolbar has content");
+                    await shot(window,"log-toolbar");
+                }
                 if (preview && ext is ".pdf" or ".docx" or ".pptx" or ".odt" or ".odp" or ".tiff"){
                     bool wide=ext is ".pptx" or ".odp";
                     check(window==app.Quick&&window.Topmost&&(wide?window.ActualWidth>window.ActualHeight:window.ActualHeight>window.ActualWidth),"same window auto-fit "+ext);

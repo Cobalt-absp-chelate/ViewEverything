@@ -16,9 +16,6 @@ internal static class Archives
 {
     private const int EntryLimit = 10_000;
 
-    private static readonly string[] SequentialExtensions =
-        [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz"];
-
     internal static (EntryRow[] entries, bool truncated, string revision) List(string source)
     {
         using var stream = File.OpenRead(source);
@@ -89,14 +86,19 @@ internal static class Archives
 
     private static T Read<T>(string source, Stream stream, Func<IEnumerable<Candidate>, T> operation)
     {
-        if (SequentialExtensions.Any(extension => source.EndsWith(extension, StringComparison.OrdinalIgnoreCase)))
+        Span<byte> signature=stackalloc byte[6];
+        int count=stream.Read(signature);
+        stream.Position=0;
+        var header=signature[..count];
+        bool bz=header.StartsWith("BZh"u8),xz=header.StartsWith((ReadOnlySpan<byte>)[253,55,122,88,90,0]);
+        if (header.StartsWith((ReadOnlySpan<byte>)[31,139,8]) || ((bz || xz) && IsCompressedTar(stream,bz)))
         {
             using var reader = ReaderFactory.OpenReader(stream);
             return operation(ReadSequential(source, reader));
         }
 
-        string extension = Path.GetExtension(source);
-        if (extension.Equals(".bz2", StringComparison.OrdinalIgnoreCase))
+
+        if (bz)
         {
             if (!BZip2Stream.IsBZip2(stream))
                 throw new InvalidDataException("Invalid BZip2 stream.");
@@ -105,7 +107,7 @@ internal static class Archives
                 stream, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true, leaveOpen: true))]);
         }
 
-        if (extension.Equals(".xz", StringComparison.OrdinalIgnoreCase))
+        if (xz)
         {
             if (!XZStream.IsXZStream(stream))
                 throw new InvalidDataException("Invalid XZ stream.");
@@ -115,6 +117,16 @@ internal static class Archives
 
         using var archive = ArchiveFactory.OpenArchive(stream);
         return operation(archive.Entries.Select((item, id) => new Candidate(Describe(source, item, id), item.OpenEntryStream)));
+    }
+
+    private static bool IsCompressedTar(Stream stream,bool bz)
+    {
+        try{
+            using Stream data=bz ? BZip2Stream.Create(stream,SharpCompress.Compressors.CompressionMode.Decompress,decompressConcatenated:true,leaveOpen:true)
+                : new XZStream(SharpCompressStream.CreateNonDisposing(stream));
+            Span<byte> block=stackalloc byte[262];
+            return data.ReadAtLeast(block,262,false)==262 && block[257..].SequenceEqual("ustar"u8);
+        }finally{stream.Position=0;}
     }
 
     private static IEnumerable<Candidate> ReadSequential(string source, IReader reader)

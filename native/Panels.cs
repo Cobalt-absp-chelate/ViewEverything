@@ -166,21 +166,25 @@ internal sealed partial class Workspace
                 var path=items[index++];
                 var stack=new StackPanel{Width=130};
                 var tile=new Grid{Height=83,Margin=new Thickness(3),Background=Theme.Brush("Canvas")};
-                tile.Children.Add(Ui.Glyph(FileGlyph(path),32));stack.Children.Add(tile);
+                var format=FindFile(path)?.Format??"";
+                var icon=Ui.Glyph(Readers.Glyph(format),32);
+                tile.Children.Add(icon);stack.Children.Add(tile);
                 var label=Ui.Label(Path.GetFileName(path),13);label.Margin=new Thickness(3,5,3,4);stack.Children.Add(label);
                 var button=Ui.Action("",()=>{HideSettings();if(IsQuick)ShowOne(path);else if(FindFile(path) is {} d)Select(d);},path);
                 button.Content=stack;button.Padding=new Thickness(5);
                 if(CurrentFile?.Path==path)button.Background=Theme.Brush("Selection");
                 panel.Children.Add(button);
-                if(Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".png" or ".jpeg" or ".bmp" or ".gif" or ".tiff"){
-                    try{
+                try{
+                        if(format.Length==0)format=await Task.Run(()=>FileProbe.Detect(path));
+                        if(sheet!=settings)return;
+                        icon.Text=Readers.Glyph(format);
+                        if(!Readers.IsPhoto(format))continue;
                         var image=await Task.Run(()=>{
                             using var input=File.OpenRead(path);
                             var b=new BitmapImage();b.BeginInit();b.StreamSource=input;b.DecodePixelWidth=144;b.CacheOption=BitmapCacheOption.OnLoad;b.EndInit();b.Freeze();return b;
                         });
                         tile.Children.Clear();tile.Children.Add(new Image{Source=image,Stretch=Stretch.Uniform});
-                    }catch(Exception){ }
-                }
+                }catch(Exception e) when(e is not OutOfMemoryException){ }
             }
             if(index<items.Length&&settings==sheet){
                 var button=Ui.Action("显示更多",()=>{});button.Click+=(_,_)=>{panel.Children.Remove(button);More();};panel.Children.Add(button);

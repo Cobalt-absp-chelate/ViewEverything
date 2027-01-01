@@ -31,6 +31,19 @@ internal static partial class Smoke
             await WaitUntil(()=>app.Quick?.CurrentFile?.Path==paths[i],"reopen during animation");
             check(!prior.IsVisible && app.Windows.OfType<Workspace>().Count(w=>w.IsQuick)==1,"single preview cycle "+i);
         }
+        var interrupted=app.Quick!;
+        interrupted.Dismiss();
+        interrupted.InterruptAnimation();
+        await WaitUntil(()=>app.Quick==null,"interrupted exit cleanup");
+        check(!interrupted.IsVisible && !interrupted.NativeVisible,"no miniature after interrupted exit");
+        app.Update(app.Settings with {motion=false});
+        app.Preview([paths[0]],bounds);
+        var instant=app.Quick!;
+        instant.Dismiss();
+        check(!instant.IsVisible && !instant.NativeVisible,"hidden synchronously without animation");
+        await WaitUntil(()=>app.Quick==null,"instant close");
+        app.Update(app.Settings with {motion=true});
+        app.Preview([paths[0]],bounds);
         var current=app.Quick!;
         current.Dismiss();
         if(app.Quick!=null){
@@ -87,5 +100,12 @@ internal static partial class Smoke
         window.Width=width;
         await WaitUntil(()=>!rail.Overflow && rail.Offset==0,"restore DOCX commands");
     }
+}
+internal sealed partial class Workspace
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsWindowVisible(nint handle);
+    internal bool NativeVisible=>IsWindowVisible(hwnd);
+    internal void InterruptAnimation()=>StopGeometry();
 }
 #endif

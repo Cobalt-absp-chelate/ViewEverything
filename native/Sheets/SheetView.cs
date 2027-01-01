@@ -22,6 +22,7 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
     private sealed record SearchPosition(int Sheet, CellAddress Cell);
 
     private readonly string _path;
+    private readonly string _detectedExtension;
     private readonly bool _preview;
     private readonly DockPanel _layout = new();
     private readonly WrapPanel _toolbar = new() { Margin = new Thickness(8, 4, 8, 4) };
@@ -59,9 +60,10 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
     public bool IsDirty => _version != _savedVersion;
     public event EventHandler? DirtyChanged;
 
-    public SheetView(string path, bool preview)
+    public SheetView(string path, bool preview, string detectedExtension)
     {
         _path = path;
+        _detectedExtension = detectedExtension;
         _preview = preview;
         AutomationProperties.SetName(_address, "单元格地址");
         AutomationProperties.SetName(_formula, "单元格内容");
@@ -205,7 +207,8 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
     {
         try
         {
-            var book = await Task.Run(() => SheetBook.Open(_path, _lifetime.Token), _lifetime.Token);
+            var token = _lifetime.Token;
+            var book = await Task.Run(() => SheetBook.Open(_path, token, _preview, _detectedExtension), token);
             if (_disposed) return;
             _book = book;
             for (int index = 0; index < book.Sheets.Count; index++)
@@ -239,7 +242,7 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
         UpdateScrollLimits();
         Scroll(0, 0);
         UpdateSelection(default);
-        Status($"{Sheet!.Name} · {Sheet.RowCount:N0} 行 · {Sheet.ColumnCount:N0} 列");
+        Status($"{Sheet!.Name} · {(Sheet.Partial ? "前 " : "")}{Sheet.RowCount:N0} 行 · {Sheet.ColumnCount:N0} 列");
     }
 
     private void UpdateControls()

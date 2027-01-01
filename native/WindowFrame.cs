@@ -32,6 +32,7 @@ internal sealed partial class Workspace
     readonly System.Diagnostics.Stopwatch frameClock=new();
     Drawing.Rectangle animationStart,animationEnd;
     int duration;
+    readonly DispatcherTimer dismissDeadline = new(DispatcherPriority.Send){Interval=TimeSpan.FromMilliseconds(165)};
     readonly DispatcherTimer frameDeadline = new(DispatcherPriority.Input);
     double MonitorScale=>hwnd==0?1:Math.Max(1,GetDpiForWindow(hwnd)/96d);
     internal Drawing.Rectangle PixelBounds
@@ -44,6 +45,7 @@ internal sealed partial class Workspace
     void SetupFrame()
     {
         hwnd=new WindowInteropHelper(this).Handle;
+        dismissDeadline.Tick+=(_,_)=>FinishDismiss();
         frameDeadline.Tick+=GeometryFrame;
         HwndSource.FromHwnd(hwnd)?.AddHook(FrameMessages);
         int radius=2;
@@ -112,19 +114,16 @@ internal sealed partial class Workspace
         if(closing)return;
         Raise();
         if(closing)return;
-        SetWindowPos(hwnd,new nint(-1),0,0,0,0,0x0001|0x0002|0x0040);
+        SetWindowPos(hwnd,new nint(-1),0,0,0,0,0x0001|0x0002);
         SetForegroundWindow(hwnd);
-        var first=activeReader?.NaturalPageSize??GuessPage(paths[0]);
-        AnimateBounds(DesiredFrame(first),Theme.Glass?230:175);
+        var first=activeReader?.NaturalPageSize??GuessPage(CurrentFile?.View);
+        AnimateBounds(DesiredFrame(first),Theme.Glass?178:145);
     }
-    static Size? GuessPage(string path)
-    {
-        return Path.GetExtension(path).ToLowerInvariant() switch{
-            ".pdf" or ".docx" or ".doc" or ".odt" or ".epub" or ".fb2"=>new Size(620,860),
-            ".pptx" or ".odp" or ".mp4" or ".mov" or ".webm" or ".mkv"=>new Size(1280,720),
-            _=>null
-        };
-    }
+    static Size? GuessPage(IDocumentView? view)=>view switch{
+        PdfView or OfficeView or BookView=>new Size(620,860),
+        MediaView=>new Size(1280,720),
+        _=>null
+    };
     Drawing.Rectangle DesiredFrame(Size? page)
     {
         double scale=MonitorScale;
@@ -157,7 +156,9 @@ internal sealed partial class Workspace
     void AnimateBounds(Drawing.Rectangle target,int ms)
     {
         StopGeometry();
-        animationStart=PixelBounds;animationEnd=target;duration=Theme.Motion?ms:0;
+        animationStart=PixelBounds;
+        if(!closing && animationStart==target)return;
+        animationEnd=target;duration=Theme.Motion?ms:0;
         frameClock.Restart();
         animating=true;
         // Occluded windows may stop receiving compositor callbacks entirely.
@@ -170,20 +171,26 @@ internal sealed partial class Workspace
     {
         if(!animating)return;
         double t=duration>0?Math.Min(1,frameClock.Elapsed.TotalMilliseconds/duration):1;
+        if(closing && t>=1){FinishDismiss();return;}
         double k=closing?t*t:1-Math.Pow(1-t,Theme.Glass?4:3);
         int Blend(int a,int b)=>(int)Math.Round(a+(b-a)*k);
         var a=animationStart;var b=animationEnd;
         SetPixels(new Drawing.Rectangle(Blend(a.X,b.X),Blend(a.Y,b.Y),Blend(a.Width,b.Width),Blend(a.Height,b.Height)));
         if(t<1)return;
         StopGeometry();
-        if(closing){
-            // Finish outside the compositor callback. Close may pump messages.
-            Dispatcher.BeginInvoke(DispatcherPriority.Normal,ForceClose);
-            return;
-        }
         MinWidth=Math.Min(418,work.Width/MonitorScale*.85);
         MinHeight=Math.Min(235,work.Height/MonitorScale*.8);
     }
+    void FinishDismiss()
+    {
+        dismissDeadline.Stop();
+        if(closeStarted || !closing)return;
+        StopGeometry();
+        // Hide before releasing the document. A slow decoder must never leave a miniature window on screen.
+        if(IsVisible)Hide();
+        Dispatcher.BeginInvoke(DispatcherPriority.Normal,ForceClose);
+    }
+
     void StopGeometry()
     {
         if(!animating)return;

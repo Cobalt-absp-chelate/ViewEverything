@@ -26,8 +26,9 @@ internal abstract class BookPackage
 
     internal abstract Content Read(int chapter, CancellationToken token);
 
-    internal static BookPackage Open(string path, CancellationToken token) => Path.GetExtension(path).ToLowerInvariant() switch
+    internal static BookPackage Open(string path, CancellationToken token,string format) => format switch
     {
+        ".md" => new MarkdownBook(path,token),
         ".fb2" => FictionBook.OpenFile(path, token),
         ".mobi" or ".prc" => MobiBook.OpenFile(path, token),
         ".cbz" => ArchiveBook.OpenComic(path, token),
@@ -158,10 +159,18 @@ internal abstract class BookPackage
         internal static ArchiveBook OpenComic(string path, CancellationToken token)
         {
             using var zip = ZipFile.OpenRead(path);
+            bool IsPage(ZipArchiveEntry entry)
+            {
+                token.ThrowIfCancellationRequested();
+                using var input=entry.Open();
+                Span<byte> header=stackalloc byte[64];
+                int count=input.ReadAtLeast(header,header.Length,false);
+                return ImageFormats.Detect(header[..count],"") is ".jpg" or ".png" or ".gif" or ".bmp" or ".webp" or ".tiff";
+            }
             var pages = zip.Entries.Where(entry => entry.Length is > 0 and <= MaxImage
                 && !entry.FullName.StartsWith("__MACOSX/", StringComparison.Ordinal)
                 && !Path.GetFileName(entry.FullName).StartsWith('.')
-                && Path.GetExtension(entry.Name).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp" or ".tif" or ".tiff")
+                && IsPage(entry))
                 .OrderBy(entry => NumberSortKey(entry.FullName), StringComparer.OrdinalIgnoreCase)
                 .Take(10_000).Select(entry => new Chapter(entry.FullName, Path.GetFileNameWithoutExtension(entry.Name))).ToArray();
             token.ThrowIfCancellationRequested();

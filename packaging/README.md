@@ -4,7 +4,7 @@
 
 ```powershell
 ./native/Build.ps1
-./packaging/Build-Installer.ps1 -Source "$PWD/native/obj/native-package" -Output "$PWD/native/release" -Version 1.0.1
+./packaging/Build-Installer.ps1 -Source "$PWD/native/obj/native-package" -Output "$PWD/native/release" -Version 1.1.0
 ```
 
 脚本从标准安装目录或 PATH 查找 ISCC.exe，也可以通过 `-Compiler` 指定路径。通过 `-ChineseMessages` 指定[简体中文语言文件](https://jrsoftware.org/inno-setup/translations)可加入中文向导。

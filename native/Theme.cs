@@ -39,16 +39,16 @@ internal static class Theme
     internal static void Reveal(FrameworkElement element)
     {
         if(!Motion)return;
-        var time=TimeSpan.FromMilliseconds(Glass?210:Fluent?145:165);
+        var time=TimeSpan.FromMilliseconds(Glass?150:Fluent?105:125);
         var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
-        element.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.5,1,time){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
+        element.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.78,1,time){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
         if(Glass){
             var s=new ScaleTransform(1,1);element.RenderTransformOrigin=new Point(.5,.5);element.RenderTransform=s;
-            var a=new DoubleAnimation(.984,1,time){EasingFunction=new BackEase{Amplitude=.43,EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop};
+            var a=new DoubleAnimation(.992,1,time){EasingFunction=new BackEase{Amplitude=.43,EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop};
             s.BeginAnimation(ScaleTransform.ScaleXProperty,a);s.BeginAnimation(ScaleTransform.ScaleYProperty,a);
         }else{
             var t=new TranslateTransform();element.RenderTransform=t;
-            t.BeginAnimation(Fluent?TranslateTransform.YProperty:TranslateTransform.XProperty,new DoubleAnimation(Fluent?6:9,0,time){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
+            t.BeginAnimation(Fluent?TranslateTransform.YProperty:TranslateTransform.XProperty,new DoubleAnimation(Fluent?4:6,0,time){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
         }
     }
 }

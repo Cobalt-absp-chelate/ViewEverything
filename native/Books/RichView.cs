@@ -45,9 +45,9 @@ internal sealed class RichView : DocumentView, IReadingSurface
     public Size? NaturalPageSize => null;
     public event Action<Size>? PageSizeAvailable { add { } remove { } }
 
-    public RichView(string path, bool preview) : base(path, preview)
+    public RichView(string path, bool preview,string format) : base(path, preview)
     {
-        rtf = Path.GetExtension(path).Equals(".rtf", StringComparison.OrdinalIgnoreCase);
+        rtf = format==".rtf";
         host.SetResourceReference(BackgroundProperty, "Panel");
         if (rtf)
         {

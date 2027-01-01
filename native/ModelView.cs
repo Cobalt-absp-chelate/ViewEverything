@@ -21,7 +21,7 @@ using Point=System.Windows.Point;
 
 namespace ViewEverything.Native;
 
-internal sealed class ModelView:ToolbarDocument
+internal sealed partial class ModelView:PrintDocument
 {
     readonly Viewport3D viewport=new(){ClipToBounds=true};
     readonly PerspectiveCamera camera=new(){FieldOfView=38,UpDirection=new Vector3D(0,1,0),NearPlaneDistance=.01,FarPlaneDistance=100000};
@@ -37,9 +37,11 @@ internal sealed class ModelView:ToolbarDocument
     double radius=1;
     Point3D center;
     int selected=-1;
+    bool showingPath;
+    static readonly SemaphoreSlim Imports=new(1,1);
     record Piece(string Name,MeshGeometry3D Geometry,Material Surface);
 
-    internal ModelView(string path,bool preview):base(path,preview)
+    internal ModelView(string path,bool preview,string detectedExtension):base(path,preview)
     {
         Tools.Children.Add(parts);
         parts.SelectionChanged+=(_,_)=>{selected=parts.SelectedIndex-1;Redraw();};
@@ -86,17 +88,35 @@ internal sealed class ModelView:ToolbarDocument
         bg.MouseWheel+=(_,e)=>Zoom(e.Delta>0?.86:1/.86);
         Notice("正在读取模型…");
         _=Run(async()=>{
-            var imported=await Task.Run(()=>Load(path,Lifetime.Token));
-            if(Lifetime.IsCancellationRequested)return;
+            var token=Lifetime.Token;
+            await Imports.WaitAsync(token);
+            List<Piece> imported;
+            Toolpath? toolpath=null;
+            try{
+                imported=await Task.Run(()=>Load(path,detectedExtension,token,out toolpath),token);
+            }finally{Imports.Release();}
+            if(token.IsCancellationRequested)return;
+            if(toolpath!=null){
+                spin.Stop();
+                showingPath=true;
+                Layout.Children.Remove(bg);
+                Layout.Margin=viewport.Margin;
+                ShowToolpath(toolpath);
+                return;
+            }
+
             meshes.AddRange(imported);
             if(meshes.Count==0)throw new InvalidDataException("未找到可显示的三角网格");
             parts.ItemsSource=new[]{"全部部件"}.Concat(meshes.Select(m=>m.Name));
             parts.SelectedIndex=0;
-            Redraw();
         });
     }
 
-    public override void SetTopInset(double dips) => viewport.Margin=new Thickness(0,dips,0,0);
+    public override void SetTopInset(double dips)
+    {
+        if(showingPath)base.SetTopInset(dips);
+        else viewport.Margin=new Thickness(0,dips,0,0);
+    }
     void Redraw()
     {
         model.Children.Clear();
@@ -130,20 +150,24 @@ internal sealed class ModelView:ToolbarDocument
         group.Children.Add(new DiffuseMaterial(color));group.Children.Add(new SpecularMaterial(Theme.Paint("#53788792"),36));group.Freeze();return group;
     }
 
-    static List<Piece> Load(string path,CancellationToken token)
+    static List<Piece> Load(string path,string ext,CancellationToken token,out Toolpath? toolpath)
     {
-        var ext=Path.GetExtension(path).ToLowerInvariant();
+
+        toolpath=null;
+        if(ext==".stl" && BinaryStl(path,token) is {} stl)return [stl];
+        if(ext is ".3mf" or ".gcode.3mf" or ".amf")return ReadPackage(path,ext,token,out toolpath);
         using var assimp=new AssimpContext();
-        using var io=new LocalFiles(path);
+        using var io=new LocalFiles(path,ext);
         assimp.SetIOSystem(io);
         Assimp.Scene data;
         try{
-            data=assimp.ImportFile(path,PostProcessSteps.Triangulate|PostProcessSteps.JoinIdenticalVertices|PostProcessSteps.GenerateSmoothNormals|PostProcessSteps.PreTransformVertices|PostProcessSteps.FlipUVs);
-        }catch(AssimpException)when(ext is ".usd" or ".usda" or ".usdz"){return ReadAsciiUsd(path);}
+            data=assimp.ImportFile(io.Primary,PostProcessSteps.Triangulate|PostProcessSteps.JoinIdenticalVertices|PostProcessSteps.GenerateSmoothNormals|PostProcessSteps.PreTransformVertices|PostProcessSteps.FlipUVs);
+        }catch(AssimpException)when(ext is ".usd" or ".usda" or ".usdz"){return ReadAsciiUsd(path,ext);}
         var result=new List<Piece>();
         foreach(var m in data.Meshes){
             token.ThrowIfCancellationRequested();
             if(m.VertexCount==0)continue;
+            if(m.VertexCount>3*FaceBudget || m.FaceCount>FaceBudget)throw new InvalidDataException("模型面数超出预览范围。");
             var mesh=new MeshGeometry3D{Positions=new Point3DCollection(m.Vertices.Select(v=>new Point3D(v.X,v.Y,v.Z)))};
             if(m.HasNormals)mesh.Normals=new Vector3DCollection(m.Normals.Select(v=>new Vector3D(v.X,v.Y,v.Z)));
             if(m.HasTextureCoords(0))mesh.TextureCoordinates=new PointCollection(m.TextureCoordinateChannels[0].Select(v=>new Point(v.X,v.Y)));
@@ -169,10 +193,10 @@ internal sealed class ModelView:ToolbarDocument
         }
         return result;
     }
-    static List<Piece> ReadAsciiUsd(string path)
+    static List<Piece> ReadAsciiUsd(string path,string ext)
     {
         using var file=File.OpenRead(path);
-        using var archive=path.EndsWith(".usdz",StringComparison.OrdinalIgnoreCase)?new ZipArchive(file,ZipArchiveMode.Read,true):null;
+        using var archive=ext==".usdz"?new ZipArchive(file,ZipArchiveMode.Read,true):null;
         using var input=archive==null?file:archive.Entries.FirstOrDefault(e=>e.FullName.EndsWith(".usda",StringComparison.OrdinalIgnoreCase)&&e.Length<64000000)?.Open();
         if(input==null)throw new InvalidDataException("该 USDZ 不含可读的 USDA 场景");
         using var reader=new StreamReader(input);
@@ -229,8 +253,9 @@ internal sealed class ModelView:ToolbarDocument
     }
     public override void Dispose(){spin.Stop();model.Children.Clear();meshes.Clear();base.Dispose();}
 
-    sealed class LocalFiles(string source):IOSystem
+    sealed class LocalFiles(string source,string extension):IOSystem
     {
+        internal string Primary {get;}=Path.ChangeExtension(Path.GetFullPath(source),extension);
         readonly string root=Path.GetDirectoryName(Path.GetFullPath(source))!+Path.DirectorySeparatorChar;
         internal Stream? Texture(string path)
         {
@@ -244,7 +269,7 @@ internal sealed class ModelView:ToolbarDocument
         public override IOStream OpenFile(string path,FileIOMode mode)
         {
             if(mode is not(FileIOMode.Read or FileIOMode.ReadText or FileIOMode.ReadBinary))return null!;
-            var stream=Texture(path);
+            var stream=Texture(string.Equals(path,Primary,StringComparison.OrdinalIgnoreCase)?source:path);
             return stream==null?null!:new AssetStream(path,mode,stream);
         }
     }

@@ -127,7 +127,7 @@ internal sealed class SheetGrid : FrameworkElement
                     string value = cell.Display;
                     if (value.Length > 256) value = value[..256] + "…";
                     Label(value.Replace('\r', ' ').Replace('\n', ' '), x + 7, y, CellWidth - 14, CellHeight,
-                        cell.Formula != null ? accent : ink, cell.Data is double or int or bool ? TextAlignment.Right : TextAlignment.Left);
+                        cell.Formula != null ? accent : ink, cell.Data is double or decimal or int or bool ? TextAlignment.Right : TextAlignment.Left);
                 }
             }
         }

@@ -86,6 +86,10 @@ internal static partial class Smoke
         try{
             app.Update(app.Settings with {theme="minimal"});var w=app.NewWindow();w.Raise();
             await Shot(w,"home");
+            CheckPrinting(folder,Check);
+            SheetSmoke.Run(folder,Check);
+            var diagram=DrawioSmoke.Check(folder,Check);
+            await CheckFormats(app,folder,diagram,Check,Shot);
             app.Update(app.Settings with{theme="liquid"});await Shot(w,"home-glass");
             app.Update(app.Settings with{theme="minimal"});
             var md=Path.Combine(folder,"向海而行.md");
@@ -126,7 +130,7 @@ internal static partial class Smoke
                 foreach(var sample in Directory.GetFiles(sampleDir).Order()){
                     w.Add(sample);await Task.Delay(450);await Shot(w,Path.GetFileName(sample));
                     Check(w.CurrentFile!.View is not FailureView,Path.GetFileName(sample));
-                    if(PhotoFormats.Contains(Path.GetExtension(sample))){
+                    if(PhotoFormats.Contains(FileProbe.Detect(sample))){
                         await WaitUntil(()=>w.CurrentFile.View is ImageView {TestReady:true},"editor photo "+sample);
                         app.Preview([sample],new System.Drawing.Rectangle(140,140,48,48));
                         await WaitUntil(()=>app.Quick?.CurrentFile?.View is ImageView {TestReady:true},"preview photo "+sample);

@@ -19,14 +19,22 @@
 - 多个文件可用标签或独立窗口打开。拖动标签可排序、拆分窗口或合并文件。
 - 快速预览支持多选、连续切换、索引表、全屏、自动播放、编辑、标记和共享。连续按方向键可跨过多份文件，按空格可取消正在加载的预览。
 
+## 内容识别
+
+拖放、双击和空格预览共用一个识别器。程序先读取文件头，再根据容器目录、编码和文本结构选择查看器。扩展名用于 Windows 文件关联。无法区分的纯文本按原文显示，十六进制视图用于未知二进制数据。
+
 ## 格式和功能
 
-- 文本、代码、日志和 Markdown 支持分段读取、查找、源码编辑、Markdown 排版、表格和 JSON 格式化。旧版 DOC 可提取正文。
+- 3D 打印支持 STL、AMF、3MF 组合模型和切片包。G-code 按层显示打印路径，可查看圆弧、层高和尺寸，支持缩放、平移和切层。
+- draw.io 支持 XML 和压缩页面、形状、文字、连线、多页切换和 PNG 导出。
+- Markdown 默认排版显示标题、引用、代码块、表格、任务列表、脚注与本地图片。长文档按区段加载，4 MiB 以内支持源码编辑。
+
+- 文本、代码和日志支持 UTF-8、UTF-16、UTF-32、GB18030、查找、源码编辑和 JSON 格式化。大文件按需读取。旧版 DOC 可提取正文。
 - PDF 使用 PDFium 原生渲染，支持缩略图、目录、搜索、文本选择、表单、复制、打印、缩放、旋转、页面拖拽重排、插入、删除、裁剪、批注、高亮、下划线、删除线、手绘、图形文字、签名放置、书签、撤销/重做、PNG/文本导出、幻灯片和 AES-256 加密副本。
 - DOCX、ODT、PPTX、ODP 使用本机 XML/WPF 渲染，支持文字编辑、撤销/重做、打印和保留未修改包部件的同格式导出。
-- XLS、XLSX、XLSB、CSV、TSV、ODS 支持多表、查找、定位、单元格编辑、公式、撤销/重做、XLSX 和 CSV 导出。原有 XLSX 的未知包部件、图表、绘图和样式会保留。
+- XLS、XLSX、XLSB、XLSM、Excel 模板、CSV、TSV、竖线及分号分隔表、JSONL、NDJSON、DBF、ODS、OTS、FODS 支持多表、查找、定位、单元格编辑、公式、撤销/重做、XLSX 和 CSV 导出。原有 XLSX 的未知包部件、图表、绘图和样式会保留。
 - 图片支持 PNG、JPEG、JFIF、BMP、GIF、TIFF、ICO、WebP、AVIF、HEIF、HEIC、HIF、SVG、PSD、TGA、JXL、JP2、DDS、PNM。支持帧播放、缩放、平移、旋转、翻转、裁剪、尺寸、色彩、标注、签名、遮盖、去背景、即时 Alpha、选区导出、EXIF/GPS、ICC 软打样、打印和接触表。
-- 相机照片使用内置 LibRaw 解码，支持 DNG、CR2、CR3、NEF、ARW、RAF、RW2、ORF 等格式。扩展名为 .raw 的文件按相机文件头识别。可在主窗口和快速预览中查看照片。
+- 相机照片使用内置 LibRaw 解码，支持 DNG、CR2、CR3、NEF、ARW、RAF、RW2、ORF 等格式。可在主窗口和快速预览中查看照片。
 - 媒体支持 WAV、MP3、WMA、FLAC、AAC、M4A、OGG、Opus、MP4、MOV、WebM、WMV、AVI、MKV 等。支持进度、倍速、音量、字幕、全屏、截图、旋转、通过 FFmpeg 裁剪和导出音视频片段。
 - EPUB、FB2、CBZ、旧版无 DRM MOBI 支持章节、漫画图片、字号和文本导出。RTF 可编辑，HTML/XHTML 使用安全的本地 FlowDocument 预览和源码编辑。
 - OBJ、STL、PLY、GLTF/GLB、DAE、FBX、3DS、3MF、USD/USDA/USDC/USDZ 使用 AssimpNetter 和原生 WPF 3D。支持旋转、缩放、部件选择、材质预览、PNG 和 OBJ 导出。

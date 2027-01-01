@@ -2,7 +2,7 @@
   #error PublishDir must point to the published Windows application.
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.1"
+  #define AppVersion "1.1.0"
 #endif
 
 #define AppExe "ViewEverything.exe"

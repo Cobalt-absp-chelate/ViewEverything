@@ -51,8 +51,10 @@ public sealed partial class OfficeView : UserControl, IDocumentView, IReadingSur
     private bool selecting;
     private int slide;
 
-    public OfficeView(string path, bool preview)
+    readonly string format;
+    public OfficeView(string path, bool preview,string format)
     {
+        this.format=format;
         this.path = path;
         this.preview = preview;
         root.SetResourceReference(BackgroundProperty, "Canvas");
@@ -138,7 +140,7 @@ public sealed partial class OfficeView : UserControl, IDocumentView, IReadingSur
         try
         {
             CancellationToken cancellation = lifetime.Token;
-            var loaded = await Task.Run(() => OfficeModel.Load(path, cancellation), cancellation);
+            var loaded = await Task.Run(() => OfficeModel.Load(path, cancellation,format), cancellation);
             if (disposed)
             {
                 loaded.Dispose();
@@ -610,7 +612,7 @@ public sealed partial class OfficeView : UserControl, IDocumentView, IReadingSur
     {
         if (preview || saving || disposed || model is not { } source)
             return false;
-        string extension = Path.GetExtension(path);
+        string extension = format;
         var dialog = new SaveFileDialog
         {
             Title = "导出文档副本", FileName = Path.GetFileNameWithoutExtension(path) + " - 副本",
