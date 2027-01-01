@@ -18,7 +18,7 @@ public sealed partial class OfficeView
         VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
         PanningMode = PanningMode.VerticalFirst,
-        CanContentScroll = false,
+        CanContentScroll = true,
         Focusable = true
     };
     private readonly ContinuousPagePanel continuous = new();
@@ -29,7 +29,6 @@ public sealed partial class OfficeView
     private bool paginationPending;
     private int knownDocumentPages;
     private double? scrollTarget;
-    private double? nextAnimatedOffset;
     private double zoom = 1;
     private double topInset;
     private Window? focusWindow;
@@ -48,7 +47,9 @@ public sealed partial class OfficeView
 
     private void SetupScrolling()
     {
+        continuous.ClipToBounds = true;
         scrolling.Content = continuous;
+        continuous.OffsetChanged += QueueRefresh;
         AutomationProperties.SetName(scrolling, "连续页面");
         scrolling.SizeChanged += (_, _) =>
         {
@@ -57,18 +58,11 @@ public sealed partial class OfficeView
             else
                 QueueRefresh();
         };
-        scrolling.ScrollChanged += (_, e) =>
-        {
-            if (e.VerticalChange != 0 && scrollTarget.HasValue &&
-                (nextAnimatedOffset is not double requested || Math.Abs(e.VerticalOffset - requested) > 2))
-                StopWheel();
-            if (e.VerticalChange != 0 || e.ExtentHeightChange != 0 ||
-                e.ViewportHeightChange != 0 || e.ViewportWidthChange != 0)
-                QueueRefresh();
-        };
+        scrolling.ScrollChanged += (_, _) => QueueRefresh();
         scrolling.PreviewMouseWheel += OnWheel;
         scrolling.PreviewMouseLeftButtonDown += (_, _) =>
         {
+            StopWheel();
             if (!scrolling.IsKeyboardFocusWithin)
                 scrolling.Focus();
         };
@@ -155,8 +149,8 @@ public sealed partial class OfficeView
         {
             int index = Math.Clamp(anchor.Index, 0, continuous.Count - 1);
             var page = continuous.Page(index, ViewportWidth);
-            scrolling.ScrollToVerticalOffset(page.Top + anchor.Vertical * page.Height - anchor.ClientY);
-            scrolling.ScrollToHorizontalOffset(page.Left + anchor.Horizontal * page.Width - anchor.ClientX);
+            continuous.SetVerticalOffset(page.Top + anchor.Vertical * page.Height - anchor.ClientY);
+            continuous.SetHorizontalOffset(page.Left + anchor.Horizontal * page.Width - anchor.ClientX);
         }
         QueueRefresh();
     }
@@ -193,7 +187,7 @@ public sealed partial class OfficeView
                 if (continuous.Count != PageCount)
                     continuous.LayoutPages(PageCount, PageDimensions, CreatePage, zoom, topInset);
             }
-            continuous.Refresh(scrolling.VerticalOffset, scrolling.ViewportHeight);
+            continuous.Refresh(continuous.VerticalOffset, continuous.ViewportHeight);
             int before = slide;
             slide = ActivePage();
             UpdateCaption();
@@ -210,30 +204,31 @@ public sealed partial class OfficeView
     {
         if (continuous.Count == 0)
             return 0;
-        double y = scrolling.VerticalOffset;
+        double y = continuous.VerticalOffset;
         if (y <= .5)
             return 0;
-        if (scrolling.ScrollableHeight > 0 && scrolling.ScrollableHeight - y <= 1)
+        double max = continuous.ExtentHeight - continuous.ViewportHeight;
+        if (max > 0 && max - y <= 1)
             return continuous.Count - 1;
         int page = continuous.PageAt(y);
         double height = continuous.Page(page, ViewportWidth).Height;
-        return Math.Max(0, continuous.PageAt(y + Math.Min(scrolling.ViewportHeight * .32, height * .35)));
+        return Math.Max(0, continuous.PageAt(y + Math.Min(continuous.ViewportHeight * .32, height * .35)));
     }
 
     private ViewPosition? CapturePosition(double clientY, double? clientX = null)
     {
-        if (continuous.Count == 0 || (scrolling.VerticalOffset <= .01 && clientY == 0))
+        if (continuous.Count == 0 || (continuous.VerticalOffset <= .01 && clientY == 0))
             return null;
         double x = clientX ?? ViewportWidth / 2;
-        double offset = scrolling.VerticalOffset + clientY;
+        double offset = continuous.VerticalOffset + clientY;
         int index = continuous.PageAt(offset);
         Rect page = continuous.Page(index, ViewportWidth);
         return new ViewPosition(index, (offset - page.Top) / page.Height,
-            (scrolling.HorizontalOffset + x - page.Left) / page.Width, x, clientY);
+            (continuous.HorizontalOffset + x - page.Left) / page.Width, x, clientY);
     }
 
-    private double ViewportWidth => scrolling.ViewportWidth > 0
-        ? scrolling.ViewportWidth : Math.Max(0, scrolling.ActualWidth - SystemParameters.VerticalScrollBarWidth);
+    private double ViewportWidth => continuous.ViewportWidth > 0
+        ? continuous.ViewportWidth : Math.Max(0, scrolling.ActualWidth - SystemParameters.VerticalScrollBarWidth);
 
     private void Fit()
     {
@@ -258,7 +253,7 @@ public sealed partial class OfficeView
         double scale = Math.Clamp(zoom * factor, .035, 4);
         if (Math.Abs(scale - zoom) < .001)
             return;
-        var position = CapturePosition(cursor?.Y ?? scrolling.ViewportHeight / 2, cursor?.X);
+        var position = CapturePosition(cursor?.Y ?? continuous.ViewportHeight / 2, cursor?.X);
         zoom = scale;
         Reflow(position);
     }
@@ -269,23 +264,23 @@ public sealed partial class OfficeView
             return;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
             ChangeZoom(Math.Pow(1.16, e.Delta / 120d), e.GetPosition(scrolling));
-        else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && scrolling.ScrollableWidth > 0)
-            scrolling.ScrollToHorizontalOffset(scrolling.HorizontalOffset - e.Delta);
+        else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && continuous.ExtentWidth > continuous.ViewportWidth)
+            continuous.SetHorizontalOffset(continuous.HorizontalOffset - e.Delta);
         else
         {
             int lines = SystemParameters.WheelScrollLines;
-            double amount = lines < 0 ? Math.Max(32, scrolling.ViewportHeight * .88) : Math.Min(360, lines * 36);
+            double amount = lines < 0 ? Math.Max(32, continuous.ViewportHeight * .88) : Math.Min(360, lines * 36);
             ScrollBy(-e.Delta / 120d * amount);
         }
         e.Handled = true;
     }
 
-    private void ScrollBy(double delta) => AnimateScroll((scrollTarget ?? scrolling.VerticalOffset) + delta);
+    private void ScrollBy(double delta) => AnimateScroll((scrollTarget ?? continuous.VerticalOffset) + delta);
 
     private void AnimateScroll(double destination)
     {
-        if(!Theme.Motion){StopWheel();scrolling.ScrollToVerticalOffset(destination);return;}
-        scrollTarget = Math.Clamp(destination, 0, scrolling.ScrollableHeight);
+        if(!Theme.Motion){StopWheel();continuous.SetVerticalOffset(destination);return;}
+        scrollTarget = Math.Clamp(destination, 0, Math.Max(0, continuous.ExtentHeight - continuous.ViewportHeight));
         if (!wheel.IsEnabled)
             wheel.Start();
     }
@@ -297,24 +292,22 @@ public sealed partial class OfficeView
             StopWheel();
             return;
         }
-        target = Math.Min(target, scrolling.ScrollableHeight);
-        double offset = scrolling.VerticalOffset;
+        target = Math.Min(target, Math.Max(0, continuous.ExtentHeight - continuous.ViewportHeight));
+        double offset = continuous.VerticalOffset;
         double distance = target - offset;
         if (Math.Abs(distance) <= 2)
         {
-            scrolling.ScrollToVerticalOffset(target);
+            continuous.SetVerticalOffset(target);
             StopWheel();
             return;
         }
-        nextAnimatedOffset = offset + distance * .34;
-        scrolling.ScrollToVerticalOffset(nextAnimatedOffset.Value);
+        continuous.SetVerticalOffset(offset + distance * .34);
     }
 
     private void StopWheel()
     {
         wheel.Stop();
         scrollTarget = null;
-        nextAnimatedOffset = null;
     }
 
     private void UpdateNaturalSize(Size size)

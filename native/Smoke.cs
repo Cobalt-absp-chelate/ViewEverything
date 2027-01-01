@@ -106,6 +106,7 @@ internal static partial class Smoke
                 app.Update(app.Settings with{theme=key});
                 await Shot(w,key);
                 w.ShowSettings();await Shot(w,key+"-settings");
+                if(key=="liquid")await CheckDroplet(w,Check,Shot);
                 w.TestHide();
                 Check(editor.Editor.Text=="草稿测试"&&d.Dirty,"preserve editor "+key);
             }

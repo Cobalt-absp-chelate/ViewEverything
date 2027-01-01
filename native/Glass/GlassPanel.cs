@@ -69,6 +69,8 @@ public sealed class GlassPanel : Decorator
         set => SetValue(SourceProperty, value);
     }
 
+    internal bool IsDroplet { get => backdrop.IsDroplet; init => backdrop.IsDroplet = value; }
+
     public double Clarity
     {
         get => (double)GetValue(ClarityProperty);
@@ -205,7 +207,7 @@ public sealed class GlassPanel : Decorator
         double shortest = Math.Min(size.Width, size.Height);
         double radius = Math.Min(Radius, shortest * 0.5);
         backdrop.UpdateAppearance(radius, SamplePadding, Clarity);
-        double blur = Math.Round(4.5 + 10.5 * (1 - Clarity), 1);
+        double blur = IsDroplet ? .85 : Math.Round(4.5 + 10.5 * (1 - Clarity), 1);
         if (frosting.Radius != blur) frosting.Radius = blur;
         var lensBounds = new Rect(new Point(SamplePadding, SamplePadding), size);
         double opticalRadius = lens?.UsesHardware == true && radius < shortest * 0.46 ? radius * 0.66 : radius;
@@ -220,7 +222,7 @@ public sealed class GlassPanel : Decorator
         lens.Clarity = Clarity;
     }
 
-    private void UpdateScene()
+    internal void UpdateScene()
     {
         var source = Source;
         if (!IsLoaded || !IsVisible || source is null || source.RenderSize.Width <= 0 || source.RenderSize.Height <= 0
@@ -244,6 +246,7 @@ public sealed class GlassPanel : Decorator
             return;
         }
 
+        if (IsDroplet) matrix.ScaleAt(1.16, 1.52, ActualWidth / 2, ActualHeight / 2 + 2.5);
         matrix.Translate(SamplePadding, SamplePadding);
         backdrop.UpdateSource(source, new Rect(source.RenderSize), matrix);
     }
@@ -290,6 +293,7 @@ internal sealed class BackdropLayer : FrameworkElement
         ViewportUnits = BrushMappingMode.Absolute
     };
 
+    internal bool IsDroplet { get; set; }
     private Rect sampleRect;
     private MatrixTransform sourceTransform = new();
     private double radius;
@@ -347,7 +351,7 @@ internal sealed class BackdropLayer : FrameworkElement
             return;
         }
 
-        drawing.DrawRectangle(Brushes.Transparent, null, bounds);
+        drawing.DrawRectangle(IsDroplet ? Brushes.AliceBlue : Brushes.Transparent, null, bounds);
         if (sample.Visual is null || sampleRect.IsEmpty) return;
 
         drawing.PushClip(new RectangleGeometry(bounds));

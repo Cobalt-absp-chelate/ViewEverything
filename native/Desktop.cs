@@ -27,7 +27,7 @@ internal sealed class Desktop : Application
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ViewEverything");
     static readonly string Pipe="ViewEverything.Native-"+Process.GetCurrentProcess().SessionId
 #if DEBUG
-        + (Environment.GetEnvironmentVariable("VE_NATIVE_TEST") != null ? ".Tests" : ".Debug")
+        + (Environment.GetEnvironmentVariable("VE_NATIVE_TEST") != null ? ".Tests-"+Environment.ProcessId : ".Debug")
 #endif
         ;
     static readonly string Config=Path.Combine(Home,"settings.json");
@@ -70,7 +70,7 @@ internal sealed class Desktop : Application
             if(File.Exists(Config)) Settings=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Config))??new();
             if(Settings.remember&&File.Exists(RecentFile)) Recent.AddRange(JsonSerializer.Deserialize<string[]>(File.ReadAllText(RecentFile))??[]);
         } catch(Exception e) when(e is IOException or JsonException){ }
-        if(background&&!Settings.enabled){Shutdown();return;}
+        if(background&&!Settings.enabled)Settings=Settings with {enabled=true};
         Theme.Apply(Settings);
 #if DEBUG
         if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){ _=Smoke.Run(this,folder);return; }
@@ -179,7 +179,7 @@ internal sealed class Desktop : Application
         peek?.Configure(next.enabled?next.shortcut:"");
         Settings=next;
         if(!next.remember){Recent.Clear();PersistRecent();}
-        if(!next.enabled)Quick?.Dismiss();
+        if(!next.enabled){Quick?.Dismiss();if(peek!=null&&Integration.Startup)Integration.SetStartup(false);}
         if(redraw)Theme.Apply(next);
         foreach(var w in Editors.Append(Quick).OfType<Workspace>().ToArray())w.RefreshTheme(redraw);
         File.WriteAllText(Config,JsonSerializer.Serialize(next));

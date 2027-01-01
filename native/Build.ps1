@@ -7,7 +7,7 @@ if (-not (dotnet --list-sdks | Select-String '^10\.')) {
     $dotnet = Join-Path $env:LOCALAPPDATA 'ViewEverything-SDK\dotnet.exe'
     if (!(Test-Path -LiteralPath $dotnet)) { throw '构建需要 .NET 10 SDK' }
 }
-$restore = @('restore', $project, '--locked-mode')
+$restore = @('restore', $project, '--locked-mode','-p:SelfContained=true')
 if ($Offline) { $restore += @('--source', $root, '-p:NuGetAudit=false') }
 & $dotnet @restore
 if ($LASTEXITCODE) { throw 'NuGet restore failed' }
@@ -17,7 +17,7 @@ if (Test-Path -LiteralPath $stage) {
     if ($existing.LinkType -or $existing.Parent.LinkType -or $existing.FullName -ne $stage) { throw 'Unexpected publish location' }
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
-& $dotnet publish $project -c Release --no-restore -o $stage -p:DebugType=None -p:PublishDocumentationFile=false -warnaserror
+& $dotnet publish $project -c Release --self-contained true --no-restore -o $stage -p:DebugType=None -p:PublishDocumentationFile=false -warnaserror
 if ($LASTEXITCODE) { throw 'Publish failed' }
 $notice = Join-Path $stage 'licenses'
 $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget\packages' }
@@ -31,14 +31,14 @@ $files = @{
 foreach ($item in $files.GetEnumerator()) {
     Copy-Item -LiteralPath (Join-Path $nuget $item.Value) -Destination (Join-Path $notice $item.Key)
 }
-foreach ($file in 'ViewEverything.exe','pdfium.dll','assimp.dll','Magick.Native-Q8-x64.dll','licenses\PDFium-162.0.8230-notices.zip','licenses\PDFsharp-6.2.4-LICENSE.txt','licenses\LiquidGlass.txt','licenses\OpenMcdf.txt','licenses\SharpCompress.txt') {
+foreach ($file in 'ViewEverything.exe','coreclr.dll','hostfxr.dll','PresentationFramework.dll','pdfium.dll','assimp.dll','Magick.Native-Q8-x64.dll','licenses\PDFium-162.0.8230-notices.zip','licenses\PDFsharp-6.2.4-LICENSE.txt','licenses\LiquidGlass.txt','licenses\OpenMcdf.txt','licenses\SharpCompress.txt') {
     if (!(Test-Path -LiteralPath (Join-Path $stage $file))) { throw "Missing $file" }
 }
 if ((Get-ChildItem -LiteralPath $stage -Recurse -Filter '*WebView2*') -or
     (Select-String -LiteralPath "$stage\ViewEverything.deps.json" -Pattern 'WebView2')) { throw 'Browser runtime found' }
 $release = Join-Path $root 'release'
 New-Item -ItemType Directory -Force $release | Out-Null
-$zip = Join-Path $release 'ViewEverything-native.zip'
+$zip = Join-Path $release 'ViewEverything-Portable-x64.zip'
 $tmp = $zip + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
 try {
     [IO.Compression.ZipFile]::CreateFromDirectory($stage,$tmp,[IO.Compression.CompressionLevel]::Optimal,$false)

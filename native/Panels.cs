@@ -84,7 +84,7 @@ internal sealed partial class Workspace
         }
         if(Theme.Glass){
             var row=Row();var value=Ui.Label(prefs.transparency+"%");value.Width=45;value.TextAlignment=TextAlignment.Right;
-            var slider=new Slider{Minimum=0,Maximum=100,Width=164,Value=prefs.transparency,TickFrequency=1,IsSnapToTickEnabled=true};
+            var slider=new Slider{Minimum=0,Maximum=100,Width=195,Margin=new Thickness(0,0,11,0),Value=prefs.transparency,TickFrequency=1,IsSnapToTickEnabled=true};
             System.Windows.Automation.AutomationProperties.SetName(slider,"玻璃透明度");
             slider.ValueChanged+=(_,_)=>{value.Text=$"{slider.Value:0}%";foreach(var lens in lenses)lens.Clarity=slider.Value/100;};
             void Commit(){if((int)slider.Value!=App.Settings.transparency)App.Update(App.Settings with {transparency=(int)slider.Value});}
@@ -102,7 +102,7 @@ internal sealed partial class Workspace
         Switch("保留最近打开的文件",prefs.remember,b=>{App.Update(App.Settings with {remember=b});if(CurrentFile==null)RefreshTheme(true);});
         Setting("设置默认应用",Ui.Action("打开 Windows 设置",()=>{try{Integration.Associate();}catch(Exception ex){Ui.Error(ex);}}));
         Section("快速预览");
-        Switch("启用空格预览并常驻托盘",prefs.enabled,b=>{App.Update(App.Settings with {enabled=b});ShowSettings();});
+        Switch("快捷预览与托盘常驻",prefs.enabled,b=>{App.Update(App.Settings with {enabled=b});ShowSettings();});
         var shortcut=Ui.Action(prefs.shortcut.Replace("Space","空格"),()=>{});
         shortcut.IsEnabled=prefs.enabled;
         shortcut.Click+=(_,_)=>{
@@ -126,7 +126,7 @@ internal sealed partial class Workspace
             shortcut.LostKeyboardFocus+=(_,_)=>{shortcut.PreviewKeyDown-=Record;shortcut.Content=App.Settings.shortcut.Replace("Space","空格");};
         };
         Setting("预览快捷键",shortcut);
-        Switch("登录时启动",Integration.Startup,b=>{if(b&&!App.Settings.enabled)App.Update(App.Settings with {enabled=true});Integration.SetStartup(b);ShowSettings();});
+        Switch("开机自启",Integration.Startup,b=>{if(b&&!App.Settings.enabled)App.Update(App.Settings with {enabled=true});Integration.SetStartup(b);ShowSettings();});
         Sheet("设置",panel,558);
     }
     void FileInfoPanel(){
