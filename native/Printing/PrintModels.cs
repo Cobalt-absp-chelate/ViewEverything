@@ -14,10 +14,10 @@ namespace ViewEverything.Native;
 internal sealed partial class ModelView
 {
     private const int FaceBudget=2_000_000;
-    private static Piece Part(string name,MeshGeometry3D geometry)
+    private static Piece Part(string name,MeshGeometry3D geometry,string? rgb=null)
     {
         geometry.Freeze();
-        return new Piece(name,geometry,Surface(Theme.Paint("#82A9BF")));
+        return new Piece(name,geometry,Surface(Theme.Paint(rgb??"#82A9BF")));
     }
     private static Piece? BinaryStl(string path,CancellationToken token)
     {
@@ -65,9 +65,9 @@ internal sealed partial class ModelView
         if(m.Length!=12)throw new InvalidDataException("模型变换矩阵无效。");
         return new(m[0],m[1],m[2],0,m[3],m[4],m[5],0,m[6],m[7],m[8],0,m[9],m[10],m[11],1);
     }
-    private static List<Piece> ReadPackage(string path,string ext,CancellationToken token,out Toolpath? toolpath)
+    private static List<Piece> ReadPackage(string path,string ext,CancellationToken token,Plate? plate=null,Project? project=null)
     {
-        toolpath=null;
+
         using var input=File.OpenRead(path);
         bool packed=input.ReadByte()=='P' && input.ReadByte()=='K';
         input.Position=0;
@@ -83,10 +83,6 @@ internal sealed partial class ModelView
             if(zip.Entries.Count>20000)throw new InvalidDataException("模型包内文件过多。");
             var paths=zip.Entries.Where(e=>e.FullName.EndsWith(ext==".amf"?".amf":".model",StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(e=>Normalize(e.FullName)=="3d/3dmodel.model").ToArray();
-            var print=zip.Entries.FirstOrDefault(e=>e.FullName.EndsWith(".gcode",StringComparison.OrdinalIgnoreCase));
-            if(print!=null && (paths.Length==0 || ext==".gcode.3mf")){
-                toolpath=ReadPlate(print);return [];
-            }
             foreach(var entry in paths){
                 token.ThrowIfCancellationRequested();
                 string file=Normalize(entry.FullName);
@@ -95,23 +91,23 @@ internal sealed partial class ModelView
                 using var content=entry.Open();
                 Parse(file,content);
             }
-            if(totalFaces==0 && print!=null){toolpath=ReadPlate(print);return [];}
+
         }else Parse("",input);
         if(build.Count==0)
             foreach(var key in models.Keys.Where(k=>k.Item1==root))
                 build.Add(new(key.Item1,key.Item2,Matrix3D.Identity));
         var result=new List<Piece>();
         int visits=0,faces=0,points=0;
-        foreach(var item in build)Expand(item,Matrix3D.Identity,0);
+        var seen=new Dictionary<string,int>();
+        foreach(var item in build){
+            int occurrence=seen.GetValueOrDefault(item.Id);
+            seen[item.Id]=occurrence+1;
+            if(plate!=null && !plate.Instances.Contains((item.Id,occurrence)))continue;
+            Expand(item,Matrix3D.Identity,0,item.Id);
+        }
         return result;
 
-        Toolpath ReadPlate(ZipArchiveEntry entry)
-        {
-            if(entry.Length>512L*1024*1024)throw new InvalidDataException("打印路径超出预览范围。");
-            using var stream=entry.Open();
-            return Toolpath.Read(stream,token);
-        }
-        void Expand(Instance item,Matrix3D parent,int depth)
+        void Expand(Instance item,Matrix3D parent,int depth,string objectId)
         {
             token.ThrowIfCancellationRequested();
             if(++visits>20000 || depth>40)throw new InvalidDataException("模型组件嵌套过多。");
@@ -130,9 +126,10 @@ internal sealed partial class ModelView
                         positions.Add(v);
                     }
                 }
-                result.Add(Part(part.Name,new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces}));
+                result.Add(Part(project?.Names.GetValueOrDefault(objectId)??part.Name,
+                    new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces},project?.Colors.GetValueOrDefault(objectId)));
             }
-            foreach(var instance in part.Components)Expand(instance,transform,depth+1);
+            foreach(var instance in part.Components)Expand(instance,transform,depth+1,objectId);
         }
         void Parse(string file,Stream stream)
         {

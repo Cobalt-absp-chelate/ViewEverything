@@ -28,7 +28,7 @@ internal abstract class PrintDocument(string path,bool preview):ToolbarDocument(
 {
     protected void ShowToolpath(Toolpath data)
     {
-        Tools.Children.Clear();
+
         var canvas=new PathCanvas(data){ClipToBounds=true};
         var number=Ui.Label("",13);
         number.MinWidth=62;

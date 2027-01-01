@@ -14,6 +14,7 @@ internal static partial class Smoke
         var bounds=new System.Drawing.Rectangle(140,140,48,48);
         app.Preview(paths,bounds);
         var first=app.Quick!;
+        check(first.PixelBounds.Width>300 && first.PixelBounds.Height>200,"preview starts full size");
         for(int i=0;i<26;i++)first.Step(1);
         for(int i=0;i<9;i++)first.Step(-1);
         await WaitUntil(()=>first.CurrentFile?.Path==paths[17],"combined navigation");

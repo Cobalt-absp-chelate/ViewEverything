@@ -116,14 +116,15 @@ internal static class FileProbe
             }
         }
         if(zip.Entries.Count>10000)return ".zip";
-        bool models=false,paths=false;
+        bool models=false,paths=false,plate=false;
         foreach(var entry in zip.Entries){
             var key=entry.FullName;
             if(key.StartsWith("3D/",StringComparison.OrdinalIgnoreCase)&&key.EndsWith(".model",StringComparison.OrdinalIgnoreCase))models=true;
-            if(key.EndsWith(".gcode",StringComparison.OrdinalIgnoreCase))paths=true;
+            if(key.StartsWith("Metadata/plate_",StringComparison.OrdinalIgnoreCase) && key.EndsWith(".png",StringComparison.OrdinalIgnoreCase))plate=true;
+            if(key.StartsWith("Metadata/",StringComparison.OrdinalIgnoreCase) && key.EndsWith(".gcode",StringComparison.OrdinalIgnoreCase))paths=true;
         }
         if(paths)return ".gcode.3mf";
-        if(models)return ".3mf";
+        if(models || plate&&(Has("Metadata/model_settings.config")||Has("Metadata/slice_info.config")))return ".3mf";
         var files=zip.Entries.Where(e=>e.Length>0&&!e.FullName.StartsWith("__MACOSX/")).Take(4).ToArray();
         if(files.Length==0)return ".zip";
         Span<byte> sample=stackalloc byte[512];

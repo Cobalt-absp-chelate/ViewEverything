@@ -29,18 +29,40 @@
     <GradientStop Offset=".55" Color="#FFD2DDEA"/>
     <GradientStop Offset="1" Color="#FFE5EFF9"/>
   </LinearGradientBrush>
-  <CornerRadius x:Key="MenuSurfaceRadius">16</CornerRadius>
-  <CornerRadius x:Key="MenuRowRadius">8</CornerRadius>
-  <LinearGradientBrush x:Key="MenuSurfaceFill" StartPoint="0,0" EndPoint=".65,1">
-    <GradientStop Offset="0" Color="#FCFCFEFF"/>
-    <GradientStop Offset=".55" Color="#F4F4F9FF"/>
-    <GradientStop Offset="1" Color="#F5EAF2FB"/>
-  </LinearGradientBrush>
-  <LinearGradientBrush x:Key="MenuSurfaceStroke" StartPoint="0,0" EndPoint=".8,1">
-    <GradientStop Offset="0" Color="#FFFFFFFF"/>
-    <GradientStop Offset=".62" Color="#FFC7D6E7"/>
-    <GradientStop Offset="1" Color="#FFBDCDDF"/>
-  </LinearGradientBrush>
+  <CornerRadius x:Key="MenuSurfaceRadius">17</CornerRadius>
+  <CornerRadius x:Key="MenuRowRadius">10</CornerRadius>
+  <Thickness x:Key="MenuPadding">8,4,11,4</Thickness>
+  <SolidColorBrush x:Key="MenuHighlight" Color="#007AFF"/>
+  <SolidColorBrush x:Key="MenuHighlightInk" Color="White"/>
+  <SolidColorBrush x:Key="MenuHighlightHint" Color="#EDFFFFFF"/>
+  <SolidColorBrush x:Key="MenuSurfaceFill" Color="#FBF8F8F9"/>
+  <SolidColorBrush x:Key="MenuSurfaceStroke" Color="#20000000"/>
+  <Style TargetType="ContextMenu">
+    <Setter Property="OverridesDefaultStyle" Value="True"/>
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI"/>
+    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+    <Setter Property="HasDropShadow" Value="False"/>
+    <Setter Property="HorizontalOffset" Value="-10"/>
+    <Setter Property="VerticalOffset" Value="-5"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ContextMenu">
+          <Grid Margin="11,9,11,15" MinWidth="206" Grid.IsSharedSizeScope="True">
+            <Border Background="#B4FFFFFF" CornerRadius="17">
+              <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="5" Direction="270" Color="#131820" Opacity=".26"/></Border.Effect>
+            </Border>
+            <local:MenuGlass IsHitTestVisible="False"/>
+            <Border Padding="6" BorderThickness="1" BorderBrush="#21000000" CornerRadius="17">
+              <ScrollViewer MaxHeight="620" CanContentScroll="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" KeyboardNavigation.TabNavigation="Cycle"/>
+              </ScrollViewer>
+            </Border>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <ControlTemplate x:Key="DropletSlider" TargetType="Slider">
     <Grid MinHeight="38" Background="Transparent">
       <local:LiquidSliderVisual x:Name="LiquidVisual"/>

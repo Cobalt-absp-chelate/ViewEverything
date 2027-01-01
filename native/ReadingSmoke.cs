@@ -100,6 +100,7 @@ internal static partial class Smoke
                 var scroll = candidate ?? throw new InvalidOperationException("Missing reader scroll view.");
                 await Task.Delay(390);
                 string ext=Path.GetExtension(path);
+                if(!preview && reader is PdfView pdf)await CheckPdfSidebar(app,pdf,folder,check);
                 if(ext==".log"&&!preview){
                     check(Visuals<CommandRail>(window).Any(r=>r.IsVisible && r.ActualWidth>100),"log toolbar has content");
                     await shot(window,"log-toolbar");

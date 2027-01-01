@@ -17,18 +17,18 @@ internal sealed class SheetGrid : FrameworkElement
     private CellAddress _anchor;
     private CellAddress _focus;
     private bool _selecting;
-    private int _row;
-    private int _column;
+    private double _row;
+    private double _column;
 
     internal Action<CellAddress>? Selected { get; set; }
-    internal Action<int, int>? ScrollRequested { get; set; }
+    internal Action<double, double>? ScrollRequested { get; set; }
     internal Action<string?>? EditRequested { get; set; }
     internal CellAddress Active => _focus;
     internal (CellAddress First, CellAddress Last) Range =>
         (new CellAddress(Math.Min(_anchor.Row, _focus.Row), Math.Min(_anchor.Column, _focus.Column)),
          new CellAddress(Math.Max(_anchor.Row, _focus.Row), Math.Max(_anchor.Column, _focus.Column)));
-    internal int RowsVisible => Math.Max(1, (int)Math.Floor((ActualHeight - Header) / CellHeight));
-    internal int ColumnsVisible => Math.Max(1, (int)Math.Floor((ActualWidth - RowHeader) / CellWidth));
+    internal double RowsVisible => Math.Max(1, (ActualHeight - Header) / CellHeight);
+    internal double ColumnsVisible => Math.Max(1, (ActualWidth - RowHeader) / CellWidth);
 
     internal SheetGrid() { Focusable = true; SnapsToDevicePixels = true; }
 
@@ -46,7 +46,7 @@ internal sealed class SheetGrid : FrameworkElement
         Scroll(row, column);
     }
 
-    internal void Scroll(int row, int column)
+    internal void Scroll(double row, double column)
     {
         _row = row;
         _column = column;
@@ -62,8 +62,8 @@ internal sealed class SheetGrid : FrameworkElement
         if (!extend) _anchor = _focus;
         if (reveal)
         {
-            int row = _focus.Row < _row ? _focus.Row : Math.Max(_row, _focus.Row - RowsVisible + 1);
-            int column = _focus.Column < _column ? _focus.Column : Math.Max(_column, _focus.Column - ColumnsVisible + 1);
+            double row = Math.Clamp(_row, _focus.Row + 1 - RowsVisible, _focus.Row);
+            double column = Math.Clamp(_column, _focus.Column + 1 - ColumnsVisible, _focus.Column);
             if (row != _row || column != _column) ScrollRequested?.Invoke(row, column);
         }
         Selected?.Invoke(_focus);
@@ -93,29 +93,40 @@ internal sealed class SheetGrid : FrameworkElement
         drawing.DrawRectangle(canvas, null, new Rect(0, 0, bounds.Width, Header));
         drawing.DrawRectangle(canvas, null, new Rect(0, 0, RowHeader, bounds.Height));
         var selected = Range;
-        int rowCount = Math.Min(RowsVisible + 1, CellAddress.MaxRows - _row);
-        int columnCount = Math.Min(ColumnsVisible + 1, CellAddress.MaxColumns - _column);
-        for (int dx = 0; dx < columnCount; dx++)
+        int firstRow = (int)_row, firstColumn = (int)_column;
+        int endRow = Math.Min((int)Math.Ceiling(_row + RowsVisible), CellAddress.MaxRows);
+        int endColumn = Math.Min((int)Math.Ceiling(_column + ColumnsVisible), CellAddress.MaxColumns);
+        double width = Math.Max(0, bounds.Width - RowHeader);
+        double height = Math.Max(0, bounds.Height - Header);
+        // The two headers scroll on one axis only. Clip each plane independently
+        // so partly visible cells cannot paint over the frozen margins.
+        drawing.PushClip(new RectangleGeometry(new Rect(RowHeader, 0, width, bounds.Height)));
+        for (int column = firstColumn; column < endColumn; column++)
         {
-            double x = RowHeader + dx * CellWidth;
-            int column = _column + dx;
+            double x = RowHeader + (column - _column) * CellWidth;
             if (column >= selected.First.Column && column <= selected.Last.Column)
                 drawing.DrawRectangle(SelectionFill, null, new Rect(x, 0, CellWidth, Header));
             Label(CellAddress.ColumnName(column), x, 0, CellWidth, Header, muted, TextAlignment.Center);
             drawing.DrawLine(divider, new Point(x + CellWidth, 0), new Point(x + CellWidth, bounds.Height));
         }
-        for (int dy = 0; dy < rowCount; dy++)
+        drawing.Pop();
+        drawing.PushClip(new RectangleGeometry(new Rect(0, Header, bounds.Width, height)));
+        for (int row = firstRow; row < endRow; row++)
         {
-            double y = Header + dy * CellHeight;
-            int row = _row + dy;
+            double y = Header + (row - _row) * CellHeight;
             if (row >= selected.First.Row && row <= selected.Last.Row)
                 drawing.DrawRectangle(SelectionFill, null, new Rect(0, y, RowHeader, CellHeight));
             Label((row + 1).ToString(CultureInfo.InvariantCulture), 0, y, RowHeader, CellHeight, muted, TextAlignment.Center);
             drawing.DrawLine(divider, new Point(0, y + CellHeight), new Point(bounds.Width, y + CellHeight));
-            for (int dx = 0; dx < columnCount; dx++)
+        }
+        drawing.Pop();
+        drawing.PushClip(new RectangleGeometry(new Rect(RowHeader, Header, width, height)));
+        for (int row = firstRow; row < endRow; row++)
+        {
+            double y = Header + (row - _row) * CellHeight;
+            for (int column = firstColumn; column < endColumn; column++)
             {
-                int column = _column + dx;
-                double x = RowHeader + dx * CellWidth;
+                double x = RowHeader + (column - _column) * CellWidth;
                 var address = new CellAddress(row, column);
                 var cell = _sheet.Get(address);
                 bool active = address == _focus;
@@ -131,6 +142,7 @@ internal sealed class SheetGrid : FrameworkElement
                 }
             }
         }
+        drawing.Pop();
         drawing.DrawLine(divider, new Point(RowHeader, 0), new Point(RowHeader, bounds.Height));
         drawing.DrawLine(divider, new Point(0, Header), new Point(bounds.Width, Header));
         drawing.Pop();
@@ -144,9 +156,9 @@ internal sealed class SheetGrid : FrameworkElement
         }
     }
 
-    private CellAddress FromPoint(Point location) => Clamp(new CellAddress(
-        _row + Math.Max(0, (int)Math.Floor((location.Y - Header) / CellHeight)),
-        _column + Math.Max(0, (int)Math.Floor((location.X - RowHeader) / CellWidth))));
+    internal CellAddress FromPoint(Point location) => Clamp(new CellAddress(
+        (int)Math.Floor(_row + Math.Max(0, location.Y - Header) / CellHeight),
+        (int)Math.Floor(_column + Math.Max(0, location.X - RowHeader) / CellWidth)));
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
@@ -188,9 +200,11 @@ internal sealed class SheetGrid : FrameworkElement
     {
         base.OnMouseWheel(e);
         if (_sheet == null) return;
-        int steps = Math.Sign(e.Delta) * Math.Max(1, Math.Abs(e.Delta) / 120) * 3;
-        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) ScrollRequested?.Invoke(_row, _column - steps);
-        else ScrollRequested?.Invoke(_row - steps, _column);
+        double ticks = e.Delta / 120d;
+        int lines = SystemParameters.WheelScrollLines;
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+            ScrollRequested?.Invoke(_row, _column - ticks * (lines < 0 ? ColumnsVisible : lines));
+        else ScrollRequested?.Invoke(_row - ticks * (lines < 0 ? RowsVisible : lines), _column);
         e.Handled = true;
     }
 
@@ -206,8 +220,8 @@ internal sealed class SheetGrid : FrameworkElement
             Key.Down => _focus with { Row = _focus.Row + 1 },
             Key.Home => _focus with { Column = 0 },
             Key.End => _focus with { Column = _sheet.ColumnCount - 1 },
-            Key.PageUp => _focus with { Row = _focus.Row - RowsVisible },
-            Key.PageDown => _focus with { Row = _focus.Row + RowsVisible },
+            Key.PageUp => _focus with { Row = _focus.Row - (int)RowsVisible },
+            Key.PageDown => _focus with { Row = _focus.Row + (int)RowsVisible },
             Key.Tab => _focus with { Column = _focus.Column + ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1) },
             _ => _focus
         };

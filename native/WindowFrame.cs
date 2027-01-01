@@ -107,18 +107,33 @@ internal sealed partial class Workspace
         Topmost=true;
         new WindowInteropHelper(this).EnsureHandle();
         origin=new Drawing.Rectangle(source.Left+source.Width/2-65,source.Top+source.Height/2-41,130,82);
-        MinWidth=90;MinHeight=64;
-        SetPixels(origin);
         latestSize=null;userSized=false;
         ShowOne(paths[0]);
         if(closing)return;
+        var frame=DesiredFrame(activeReader?.NaturalPageSize??GuessPage(CurrentFile?.View));
+        SetPixels(frame);
+        MinWidth=Math.Min(418,work.Width/MonitorScale*.85);
+        MinHeight=Math.Min(235,work.Height/MonitorScale*.8);
+        if(Theme.Motion){
+            // Animate the visual tree, keeping the native frame and caption at their final size.
+            root.RenderTransformOrigin=new Point(
+                Math.Clamp((source.Left+source.Width*.5-frame.Left)/frame.Width,0,1),
+                Math.Clamp((source.Top+source.Height*.5-frame.Top)/frame.Height,0,1));
+            var scale=new ScaleTransform();
+            root.RenderTransform=scale;
+            var duration=TimeSpan.FromMilliseconds(Theme.Glass?158:125);
+            var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
+            var reveal=new DoubleAnimation(Theme.Glass ? .948 : .975,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty,reveal);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty,reveal);
+            root.BeginAnimation(OpacityProperty,new DoubleAnimation(.68,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        }
         Raise();
         if(closing)return;
         SetWindowPos(hwnd,new nint(-1),0,0,0,0,0x0001|0x0002);
         SetForegroundWindow(hwnd);
-        var first=activeReader?.NaturalPageSize??GuessPage(CurrentFile?.View);
-        AnimateBounds(DesiredFrame(first),Theme.Glass?178:145);
     }
+
     static Size? GuessPage(IDocumentView? view)=>view switch{
         PdfView or OfficeView or BookView=>new Size(620,860),
         MediaView=>new Size(1280,720),

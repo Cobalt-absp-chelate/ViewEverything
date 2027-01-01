@@ -47,7 +47,7 @@ public sealed partial class PdfView
             StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
         };
-        shape.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Ink");
+        shape.SetBinding(System.Windows.Shapes.Shape.StrokeProperty,new System.Windows.Data.Binding(){Path=new PropertyPath("(0)",System.Windows.Documents.TextElement.ForegroundProperty),Source=shape});
         return shape;
     }
 

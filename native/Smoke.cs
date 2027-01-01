@@ -87,10 +87,13 @@ internal static partial class Smoke
             app.Update(app.Settings with {theme="minimal"});var w=app.NewWindow();w.Raise();
             await Shot(w,"home");
             CheckPrinting(folder,Check);
+            await CheckPlateSwitching(app,folder,Check);
+            CheckExtraModels(folder,Check);
             SheetSmoke.Run(folder,Check);
             var diagram=DrawioSmoke.Check(folder,Check);
             await CheckFormats(app,folder,diagram,Check,Shot);
             app.Update(app.Settings with{theme="liquid"});await Shot(w,"home-glass");
+            await CheckFullscreen(w,Check,Shot);
             app.Update(app.Settings with{theme="minimal"});
             var md=Path.Combine(folder,"向海而行.md");
             var text=Path.Combine(folder,"项目记录.txt");

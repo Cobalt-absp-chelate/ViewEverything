@@ -4,11 +4,38 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Threading;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Controls;
 
 namespace ViewEverything.Native;
 
 internal static partial class Smoke
 {
+    static async Task CheckPlateSwitching(Desktop app,string folder,Action<bool,string> check)
+    {
+        var window=app.NewWindow();
+        try{
+            window.Raise();
+            window.Add(Path.Combine(folder,"bambu-multi.dat"));
+            var view=(ModelView)window.CurrentFile!.View!;
+            await WaitUntil(()=>view.TestPlateReady,"first sliced plate");
+            var picker=view.CommandBar is Panel bar ? bar.Children.OfType<ComboBox>().First() : throw new InvalidOperationException();
+            picker.SelectedIndex=1;
+            await WaitUntil(()=>view.TestProjectMesh,"all models");
+            check(view.TestProjectMesh,"switch from plate to project mesh");
+            picker.SelectedIndex=2;
+            picker.SelectedIndex=4;
+            picker.SelectedIndex=3;
+            await WaitUntil(()=>view.TestPlateReady && Visuals<Slider>(view.CommandBar).Any(s=>s.Maximum==2),"latest plate after rapid switching");
+            check(picker.SelectedIndex==3,"latest plate wins");
+            window.Add(Path.Combine(folder,"bambu-thumbnail.dat"));
+            var onlyImage=(ModelView)window.CurrentFile!.View!;
+            await WaitUntil(()=>onlyImage.TestPlateImage,"missing mesh thumbnail fallback");
+            check(onlyImage.TestPlateImage,"missing mesh uses embedded preview");
+        }finally{window.ForceClose();}
+    }
+
     internal static void CheckPrinting(string folder,Action<bool,string> check)
     {
         const string commands="""
@@ -55,6 +82,33 @@ internal static partial class Smoke
             Write(archive,"Metadata/plate_1.gcode",commands);
         check(ModelView.TestModel(plate)==(0,0d,2),"3MF sliced plate");
 
+        var project=Path.Combine(folder,"bambu-multi.dat");
+        File.Copy(package,project,true);
+        using(var archive=ZipFile.Open(project,ZipArchiveMode.Update)){
+            Write(archive,"Metadata/plate_10.gcode",commands);
+            Write(archive,"Metadata/project_settings.config","{\"filament_colour\":[\"#3388AA\",\"#EEAA00\"]}");
+            Write(archive,"Metadata/plate_2.gcode","G90\nG1 X1 Y1 Z3 E1\nG1 X2 Y2 E3");
+            Write(archive,"Metadata/model_settings.config","""
+                <config><object id="1"><metadata key="name" value="外壳"/><metadata key="extruder" value="2"/></object>
+                <plate><metadata key="plater_id" value="2"/><metadata key="plater_name" value="装配"/>
+                <model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate>
+                <plate><metadata key="plater_id" value="10"/><metadata key="plater_name" value="支架"/></plate></config>
+                """);
+            using var png=archive.CreateEntry("Metadata/plate_10.png").Open();
+            var bitmap=System.Windows.Media.Imaging.BitmapSource.Create(2,2,96,96,System.Windows.Media.PixelFormats.Bgra32,null,new byte[16],8);
+            var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));encoder.Save(png);
+        }
+        ModelView.TestProject(project,check);
+        using(var archive=new ZipArchive(File.Create(Path.Combine(folder,"bambu-thumbnail.dat")),ZipArchiveMode.Create)){
+            Write(archive,"3D/3dmodel.model","<model><build/></model>");
+            Write(archive,"Metadata/model_settings.config","<config/>");
+            using var sourceArchive=ZipFile.OpenRead(project);
+            using var sourcePng=sourceArchive.GetEntry("Metadata/plate_10.png")!.Open();
+            using var png=archive.CreateEntry("Metadata/plate_10.png").Open();
+            sourcePng.CopyTo(png);
+        }
+
         var stl=Path.Combine(folder,"case.stl");
         using(var writer=new BinaryWriter(File.Create(stl))){
             writer.Write(new byte[80]);writer.Write(1);writer.Write(new byte[12]);
@@ -81,10 +135,38 @@ internal static partial class Smoke
 
 internal sealed partial class ModelView
 {
+    internal bool TestPlateReady=>showingPath && plateJob==null && Layout.Children.Count>0 && Layout.Children[^1] is not TextBlock;
+    internal bool TestProjectMesh=>!showingPath && meshes.Count>0 && plateJob==null;
+    internal bool TestPlateImage=>plateJob==null && Layout.Children.OfType<Image>().Any(i=>i.Source!=null);
+    internal static void TestProject(string path,Action<bool,string> check)
+    {
+        var token=CancellationToken.None;
+        var project=IndexProject(path,".gcode.3mf",token);
+        check(project.Items[0].Plate?.Number==2 && project.Items[0].Mode==ProjectMode.Path,"numeric plate order");
+        check(project.Colors["1"]=="#EEAA00","Bambu filament assignment");
+        var first=project.Items[0];
+        check(ReadProjectItem(path,project,first,token) is Toolpath {Layers.Count:1},"Bambu plate 2 toolpath");
+        var second=project.Items.Find(i=>i.Mode==ProjectMode.Path && i.Plate?.Number==10)!;
+        check(ReadProjectItem(path,project,second,token) is Toolpath {Layers.Count:2},"Bambu plate 10 toolpath");
+        var model=project.Items.Find(i=>i.Mode==ProjectMode.Model && i.Plate?.Number==2)!;
+        var pieces=(System.Collections.Generic.List<Piece>)ReadProjectItem(path,project,model,token);
+        check(pieces.Count==1 && pieces[0].Name=="外壳" && model.Plate?.Name=="装配","project plate and object names");
+        var preview=project.Items.Find(i=>i.Mode==ProjectMode.Thumbnail)!;
+        check(ReadProjectItem(path,project,preview,token) is System.Windows.Media.Imaging.BitmapSource {PixelWidth:2},"Bambu embedded plate thumbnail");
+    }
+
     internal static (int Parts,double X,int Layers) TestModel(string path,string? type=null)
     {
-        var pieces=Load(path,type??FileProbe.Detect(path),CancellationToken.None,out var gcode);
-        return (pieces.Count,pieces.Count>0?pieces[0].Geometry.Positions[0].X:0,gcode?.Layers.Count??0);
+        type??=FileProbe.Detect(path);
+        if(type is ".3mf" or ".gcode.3mf"){
+            var project=IndexProject(path,type,CancellationToken.None);
+            var value=ReadProjectItem(path,project,project.Items[0],CancellationToken.None);
+            if(value is Toolpath toolpath)return (0,0d,toolpath.Layers.Count);
+            var model=(System.Collections.Generic.List<Piece>)value;
+            return (model.Count,model[0].Geometry.Positions[0].X,0);
+        }
+        var pieces=Load(path,type,CancellationToken.None);
+        return (pieces.Count,pieces.Count>0?pieces[0].Geometry.Positions[0].X:0,0);
     }
 }
 #endif

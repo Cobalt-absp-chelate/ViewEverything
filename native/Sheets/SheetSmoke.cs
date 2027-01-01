@@ -19,6 +19,20 @@ internal static class SheetSmoke
 
         var psv = Read(".PSV", "名称|编号\n\"山|海\"|0012\n");
         check(psv.Get(new(1, 0))?.Display == "山|海" && psv.Get(new(1, 1))?.Display == "0012", "quoted pipe columns");
+        var grid = new SheetGrid();
+        grid.Show(psv, default, 0, 0);
+        grid.Measure(new System.Windows.Size(378, 144));
+        grid.Arrange(new System.Windows.Rect(0, 0, 378, 144));
+        grid.Scroll(.5, .75);
+        check(grid.FromPoint(new(89, 39)) == new CellAddress(0, 0) &&
+            grid.FromPoint(new(91, 41)) == new CellAddress(1, 1), "fractional spreadsheet hit test");
+        grid.ScrollRequested = grid.Scroll;
+        grid.Select(new CellAddress(4, 2));
+        check(grid.FromPoint(new(59, 28)) == default &&
+            grid.FromPoint(new(91, 41)) == new CellAddress(1, 1), "visible cell keeps fractional offset");
+        grid.Select(new CellAddress(5, 3));
+        check(grid.Active == new CellAddress(5, 3) && grid.FromPoint(new(377, 143)) == grid.Active,
+            "keyboard reveal uses partial viewport");
         var tab = Read(".tab", "a\tb\n1\t2\n");
         check(tab.Get(new(1, 1))?.Display == "2", "tab columns");
         var lines = Read(".jsonl", "{\"a\":1,\"b\":\"风\"}\n{\"b\":\"海\",\"c\":[1,2]}\nnot json\n");

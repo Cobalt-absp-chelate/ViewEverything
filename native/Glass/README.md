@@ -21,3 +21,5 @@ var glass = new GlassPanel
 普通编译使用随项目附带的着色器字节码。修改 HLSL 后，在 Windows 运行 `./native/Glass/Shaders/Build.ps1`，由系统的 `d3dcompiler_47.dll` 生成 `.ps` 文件。
 
 要检查 GPU 材质，请截取已显示的原生窗口。WPF 的 `RenderTargetBitmap` 使用软件渲染。离屏检查可在创建窗口前将 `RenderOptions.ProcessRenderMode` 设为 `SoftwareOnly`，从而选用软件折射着色器。
+
+弹出菜单通过 `MenuGlass` 将阅读区映射到弹窗坐标，使用与工具栏相同的玻璃材质。菜单分组、图标和文字层级参考 [Apple 菜单设计指南](https://developer.apple.com/design/human-interface-guidelines/menus)及 [Mac 预览使用手册](https://support.apple.com/zh-hans/guide/preview/prvw846b61d3/mac)。

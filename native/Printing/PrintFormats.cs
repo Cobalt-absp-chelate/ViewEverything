@@ -13,12 +13,30 @@ internal static class PrintFormats
         if(head.StartsWith("glTF"u8) && head.Length>=12 &&
             BinaryPrimitives.ReadUInt32LittleEndian(head[4..]) is 1 or 2 &&
             BinaryPrimitives.ReadUInt32LittleEndian(head[8..])==length)return ".glb";
+        if(head.Length>=12 && head.StartsWith("FORM"u8)){
+            if(head[8..].StartsWith("LWO2"u8)||head[8..].StartsWith("LWOB"u8))return ".lwo";
+            if(head[8..].StartsWith("LXOB"u8))return ".lxo";
+        }
+        if(head.StartsWith("MS3D000000"u8))return ".ms3d";
+        if(head.StartsWith("BB3D"u8))return ".b3d";
+        if(head.StartsWith("INTERQUAKEMODEL\0"u8))return ".iqm";
+        if(head.StartsWith("IDP2"u8))return ".md2";
+        if(head.StartsWith("IDP3"u8))return ".md3";
+        if(head.StartsWith("PMX "u8) && head.Length>=9 && head[8]==8)return ".pmx";
+        if(head.StartsWith("ASSIMP.binary-dump."u8))return ".assbin";
         if(head.StartsWith("BLENDER"u8))return ".blend";
         if(head.StartsWith("PXR-USDC"u8))return ".usdc";
         if(head.StartsWith("Kaydara FBX Binary"u8))return ".fbx";
         if(head.Length>=6 && head[0]==0x4D && head[1]==0x4D && BinaryPrimitives.ReadUInt32LittleEndian(head[2..])==length)return ".3ds";
         var sample=text.AsSpan().TrimStart().TrimStart('\uFEFF').TrimStart();
         if(sample.IsEmpty)return null;
+        if(sample.StartsWith("AC3D",StringComparison.Ordinal) && sample.Contains("OBJECT ",StringComparison.Ordinal))return ".ac";
+        if(sample.StartsWith("*3DSMAX_ASCIIEXPORT",StringComparison.OrdinalIgnoreCase))return ".ase";
+        if(sample.StartsWith("MD5Version ",StringComparison.Ordinal) && sample.Contains("numMeshes",StringComparison.Ordinal))return ".md5mesh";
+        if(sample.StartsWith("ISO-10303-21;",StringComparison.OrdinalIgnoreCase) && sample.Contains("FILE_SCHEMA",StringComparison.OrdinalIgnoreCase) &&
+            sample.Contains("IFC",StringComparison.OrdinalIgnoreCase))return ".ifc";
+        if(sample.Contains("SECTION",StringComparison.Ordinal) && (sample.StartsWith("0\n")||sample.StartsWith("0\r")||sample.StartsWith("999")) &&
+            (sample.Contains("ENTITIES",StringComparison.Ordinal)||sample.Contains("HEADER",StringComparison.Ordinal)))return ".dxf";
         if(sample.StartsWith("#usda "))return ".usda";
         if(sample.StartsWith("ply",StringComparison.Ordinal) && sample.Length>3 && char.IsWhiteSpace(sample[3]) &&
             sample.Contains("format ",StringComparison.Ordinal))return ".ply";
@@ -26,6 +44,8 @@ internal static class PrintFormats
         if(sample.StartsWith("solid",StringComparison.OrdinalIgnoreCase) && sample.Contains("facet normal",StringComparison.OrdinalIgnoreCase) &&
             sample.Contains("vertex",StringComparison.OrdinalIgnoreCase))return ".stl";
         if(sample[0]=='<'){
+            if(sample.Contains("<X3D ",StringComparison.OrdinalIgnoreCase)||sample.Contains("<X3D>",StringComparison.OrdinalIgnoreCase))return ".x3d";
+            if(sample.Contains("<mesh",StringComparison.Ordinal) && sample.Contains("<submeshes>",StringComparison.Ordinal))return ".mesh.xml";
             if(sample.Contains("<amf ",StringComparison.OrdinalIgnoreCase) || sample.Contains("<amf>",StringComparison.OrdinalIgnoreCase))return ".amf";
             if(sample.Contains("<COLLADA",StringComparison.OrdinalIgnoreCase))return ".dae";
             if(sample.Contains("<model",StringComparison.OrdinalIgnoreCase) && sample.Contains("3dmanufacturing",StringComparison.OrdinalIgnoreCase))return ".3mf";

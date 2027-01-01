@@ -11,6 +11,10 @@
   <SolidColorBrush x:Key="SliderThumbStroke" Color="#9EADB0"/>
   <SolidColorBrush x:Key="SliderThumbShine" Color="#60FFFFFF"/>
   <SolidColorBrush x:Key="SliderRailFill" Color="#FFD4DEDB"/>
+  <SolidColorBrush x:Key="MenuHighlight" Color="#D9ECE5"/>
+  <SolidColorBrush x:Key="MenuHighlightInk" Color="#203333"/>
+  <SolidColorBrush x:Key="MenuHighlightHint" Color="#596B6A"/>
+  <Thickness x:Key="MenuPadding">8,3</Thickness>
   <CornerRadius x:Key="MenuSurfaceRadius">10</CornerRadius>
   <CornerRadius x:Key="MenuRowRadius">6</CornerRadius>
   <SolidColorBrush x:Key="MenuSurfaceFill" Color="#FDFEFD"/>
@@ -218,7 +222,7 @@
     <Setter Property="OverridesDefaultStyle" Value="True"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
-    <Setter Property="Padding" Value="8,3"/>
+    <Setter Property="Padding" Value="{DynamicResource MenuPadding}"/>
     <Setter Property="MinHeight" Value="27"/>
     <Setter Property="Template">
       <Setter.Value>
@@ -234,14 +238,14 @@
                 </Grid.ColumnDefinitions>
                 <Grid x:Name="iconSlot" Width="22" Margin="0,0,3,0">
                   <ContentPresenter x:Name="icon" ContentSource="Icon" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                  <Path x:Name="check" Data="M 0,4 L 3,7 L 9,0" Stroke="{DynamicResource Accent}" StrokeThickness="1.6"
+                  <Path x:Name="check" Data="M 0,4 L 3,7 L 9,0" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                         HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                 </Grid>
                 <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
                 <TextBlock x:Name="gesture" Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="18,0,1,0"
                            Foreground="{DynamicResource Muted}" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-                <Path x:Name="arrow" Grid.Column="3" Data="M 0,0 L 3,3 L 0,6" Stroke="{DynamicResource Muted}"
+                <Path x:Name="arrow" Grid.Column="3" Data="M 0,0 L 3,3 L 0,6" Stroke="{TemplateBinding Foreground}"
                       StrokeThickness="1.35" Margin="13,0,2,0" VerticalAlignment="Center" Visibility="Collapsed"/>
               </Grid>
             </Border>
@@ -273,8 +277,12 @@
               <Setter TargetName="PART_Popup" Property="HorizontalOffset" Value="-7"/>
               <Setter TargetName="PART_Popup" Property="VerticalOffset" Value="-3"/>
             </Trigger>
-            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="row" Property="Background" Value="{DynamicResource Selection}"/></Trigger>
-            <Trigger Property="IsSubmenuOpen" Value="True"><Setter TargetName="row" Property="Background" Value="{DynamicResource Selection}"/></Trigger>
+            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="row" Property="Background" Value="{DynamicResource MenuHighlight}"/>
+              <Setter Property="Foreground" Value="{DynamicResource MenuHighlightInk}"/>
+              <Setter TargetName="gesture" Property="Foreground" Value="{DynamicResource MenuHighlightHint}"/></Trigger>
+            <Trigger Property="IsSubmenuOpen" Value="True"><Setter TargetName="row" Property="Background" Value="{DynamicResource MenuHighlight}"/>
+              <Setter Property="Foreground" Value="{DynamicResource MenuHighlightInk}"/>
+              <Setter TargetName="gesture" Property="Foreground" Value="{DynamicResource MenuHighlightHint}"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="row" Property="Opacity" Value=".54"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

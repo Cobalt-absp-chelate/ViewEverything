@@ -30,3 +30,7 @@ try {
 ## 界面
 
 窗口和阅读器使用 WPF，共享主题资源和命令栏。资源管理器集成使用 Windows Shell COM。液态玻璃的取样、折射和许可见[材质说明](Glass/README.md)。
+
+## 打印工程
+
+3MF 阅读器根据 [Bambu Studio 的工程格式](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/Format/bbs_3mf.cpp)读取模型组件、实例变换、打印盘配置和耗材颜色。可使用[官方校准工程](https://github.com/bambulab/BambuStudio/tree/master/resources/calib)检查对象位置与配色。

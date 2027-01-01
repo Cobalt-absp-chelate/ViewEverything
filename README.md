@@ -15,7 +15,7 @@
 
 - 雾岚使用青绿色背景、左侧文件栏和短距离移动动画。
 - Windows 使用 Fluent Light、标题栏标签和紧凑命令栏。
-- 液态玻璃使用悬浮工具栏和可调折射效果。在「外观与个性化」中拖动玻璃滑块，实时调整透明度。
+- 液态玻璃使用悬浮工具栏和可调折射效果。在「外观与个性化」中拖动玻璃滑块，实时调整透明度。点击绿色按钮进入全屏，把鼠标移到屏幕顶边可显示窗口按钮。按 Esc 或 F11 退出全屏。
 - 多个文件可用标签或独立窗口打开。拖动标签可排序、拆分窗口或合并文件。
 - 快速预览支持多选、连续切换、索引表、全屏、自动播放、编辑、标记和共享。连续按方向键可跨过多份文件，按空格可取消正在加载的预览。
 
@@ -25,6 +25,7 @@
 
 ## 格式和功能
 
+- 拓竹 Bambu Studio 和 OrcaSlicer 的 3MF 工程可按打印盘切换模型、切片路径和内嵌预览图。模型可按对象显示耗材颜色。
 - 3D 打印支持 STL、AMF、3MF 组合模型和切片包。G-code 按层显示打印路径，可查看圆弧、层高和尺寸，支持缩放、平移和切层。
 - draw.io 支持 XML 和压缩页面、形状、文字、连线、多页切换和 PNG 导出。
 - Markdown 默认排版显示标题、引用、代码块、表格、任务列表、脚注与本地图片。长文档按区段加载，4 MiB 以内支持源码编辑。
@@ -37,7 +38,7 @@
 - 相机照片使用内置 LibRaw 解码，支持 DNG、CR2、CR3、NEF、ARW、RAF、RW2、ORF 等格式。可在主窗口和快速预览中查看照片。
 - 媒体支持 WAV、MP3、WMA、FLAC、AAC、M4A、OGG、Opus、MP4、MOV、WebM、WMV、AVI、MKV 等。支持进度、倍速、音量、字幕、全屏、截图、旋转、通过 FFmpeg 裁剪和导出音视频片段。
 - EPUB、FB2、CBZ、旧版无 DRM MOBI 支持章节、漫画图片、字号和文本导出。RTF 可编辑，HTML/XHTML 使用安全的本地 FlowDocument 预览和源码编辑。
-- OBJ、STL、PLY、GLTF/GLB、DAE、FBX、3DS、3MF、USD/USDA/USDC/USDZ 使用 AssimpNetter 和原生 WPF 3D。支持旋转、缩放、部件选择、材质预览、PNG 和 OBJ 导出。
+- OBJ、STL、PLY、GLTF/GLB、DAE、FBX、3DS、3MF、USD/USDA/USDC/USDZ、X3D、AC3D、DXF 三维面、IFC、ASE、LWO、MS3D 等模型使用 AssimpNetter 和原生 WPF 3D。支持旋转、缩放、部件选择、材质预览、PNG 和 OBJ 导出。
 - Windows 本地 OCR 支持已安装的中文和英文语言包。
 
 ## 开发与授权

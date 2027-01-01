@@ -87,24 +87,19 @@ internal sealed partial class ModelView:PrintDocument
         bg.LostMouseCapture+=(_,_)=>drag=null;
         bg.MouseWheel+=(_,e)=>Zoom(e.Delta>0?.86:1/.86);
         Notice("正在读取模型…");
+        if(detectedExtension is ".3mf" or ".gcode.3mf"){
+            _=Run(()=>OpenProject(bg,detectedExtension));
+            return;
+        }
         _=Run(async()=>{
             var token=Lifetime.Token;
             await Imports.WaitAsync(token);
             List<Piece> imported;
-            Toolpath? toolpath=null;
+
             try{
-                imported=await Task.Run(()=>Load(path,detectedExtension,token,out toolpath),token);
+                imported=await Task.Run(()=>Load(path,detectedExtension,token),token);
             }finally{Imports.Release();}
             if(token.IsCancellationRequested)return;
-            if(toolpath!=null){
-                spin.Stop();
-                showingPath=true;
-                Layout.Children.Remove(bg);
-                Layout.Margin=viewport.Margin;
-                ShowToolpath(toolpath);
-                return;
-            }
-
             meshes.AddRange(imported);
             if(meshes.Count==0)throw new InvalidDataException("未找到可显示的三角网格");
             parts.ItemsSource=new[]{"全部部件"}.Concat(meshes.Select(m=>m.Name));
@@ -150,12 +145,10 @@ internal sealed partial class ModelView:PrintDocument
         group.Children.Add(new DiffuseMaterial(color));group.Children.Add(new SpecularMaterial(Theme.Paint("#53788792"),36));group.Freeze();return group;
     }
 
-    static List<Piece> Load(string path,string ext,CancellationToken token,out Toolpath? toolpath)
+    static List<Piece> Load(string path,string ext,CancellationToken token)
     {
-
-        toolpath=null;
         if(ext==".stl" && BinaryStl(path,token) is {} stl)return [stl];
-        if(ext is ".3mf" or ".gcode.3mf" or ".amf")return ReadPackage(path,ext,token,out toolpath);
+        if(ext==".amf")return ReadPackage(path,ext,token);
         using var assimp=new AssimpContext();
         using var io=new LocalFiles(path,ext);
         assimp.SetIOSystem(io);
@@ -251,7 +244,7 @@ internal sealed partial class ModelView:PrintDocument
             }
         }));
     }
-    public override void Dispose(){spin.Stop();model.Children.Clear();meshes.Clear();base.Dispose();}
+    public override void Dispose(){plateJob?.Cancel();spin.Stop();model.Children.Clear();meshes.Clear();base.Dispose();}
 
     sealed class LocalFiles(string source,string extension):IOSystem
     {

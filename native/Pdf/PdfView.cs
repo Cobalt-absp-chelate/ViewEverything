@@ -249,6 +249,10 @@ public sealed partial class PdfView : UserControl, IDocumentView, IReadingSurfac
         _sideBody.Children.Add(_matches);
         SidebarContent(_previews);
 
+        foreach(var list in new ItemsControl[]{_previews,_matches,_bookmarks}){
+            VirtualizingPanel.SetScrollUnit(list,ScrollUnit.Pixel);
+            ScrollViewer.SetIsDeferredScrollingEnabled(list,false);
+        }
         _previews.SetValue(VirtualizingPanel.IsVirtualizingProperty, true);
         _previews.SetValue(VirtualizingPanel.VirtualizationModeProperty, VirtualizationMode.Recycling);
         ScrollViewer.SetCanContentScroll(_previews, true);
@@ -341,6 +345,7 @@ public sealed partial class PdfView : UserControl, IDocumentView, IReadingSurfac
         try
         {
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle, cancellation);
+            if (!image.IsLoaded || image.DataContext is not int active || active!=value) return;
             var thumbnail = await Task.Run(() => document.Render(page, 160, 193, false, cancellation).Bitmap, cancellation);
             if (_disposed || generation != _thumbnailGeneration || cancellation.IsCancellationRequested) return;
             if (_thumbnailCache.Count >= 120) _thumbnailCache.Remove(_thumbnailCache.Keys.First());
@@ -553,7 +558,7 @@ public sealed partial class PdfView : UserControl, IDocumentView, IReadingSurfac
         RefreshPageLabel();
         _previewsChanging = true;
         _previews.SelectedIndex = _page;
-        if (_previews.Visibility == Visibility.Visible) _previews.ScrollIntoView(_previews.SelectedItem);
+        if (_previews.IsVisible && !_previews.IsMouseCaptureWithin) _previews.ScrollIntoView(_previews.SelectedItem);
         _previewsChanging = false;
         UpdateControls();
     }
@@ -569,7 +574,7 @@ public sealed partial class PdfView : UserControl, IDocumentView, IReadingSurfac
         _previewsChanging = true;
         _previews.ItemsSource = Enumerable.Range(1, _pageTotal);
         _previews.SelectedIndex = _page;
-        if (_previews.Visibility == Visibility.Visible) _previews.ScrollIntoView(_previews.SelectedItem);
+        if (_previews.IsVisible && !_previews.IsMouseCaptureWithin) _previews.ScrollIntoView(_previews.SelectedItem);
         _previewsChanging = false;
         RefreshPageLabel();
     }

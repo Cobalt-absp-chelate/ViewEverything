@@ -76,6 +76,7 @@ internal sealed partial class Workspace
                 shell.Children.Add(strip);
             }
         }
+        if(fullscreen && Theme.Glass)AddFullscreenControls(loaded);
         AttachCommands(top+under);
         AddResizeHandles();
         RefreshTabs();
@@ -105,11 +106,7 @@ internal sealed partial class Workspace
             }
         };
         if(Theme.Glass){
-            var controls=Row();controls.Margin=new Thickness(5,0,13,0);
-            controls.Children.Add(Light("#FF5F57","关闭","\uE8BB",()=>{if(IsQuick)Dismiss();else Close();}));
-            if(!IsQuick)controls.Children.Add(Light("#FEBC2E","最小化","\uE921",()=>WindowState=WindowState.Minimized));
-            controls.Children.Add(Light("#28C840","全屏","\uE740",FullScreen));
-            DockChild(bar,controls,Dock.Left);
+            DockChild(bar,WindowLights(),Dock.Left);
         } else {
             var buttons=Row();
             void Caption(string glyph,string tip,Action action){
@@ -190,6 +187,51 @@ internal sealed partial class Workspace
         }
         return bar;
     }
+    StackPanel WindowLights()
+    {
+        var lights=Row();
+        lights.Margin=fullscreen?new Thickness(9,3,9,3):new Thickness(5,0,13,0);
+        lights.Children.Add(Light("#FF5F57","关闭","\uE8BB",()=>{if(IsQuick)Dismiss();else Close();}));
+        if(!IsQuick)lights.Children.Add(Light("#FEBC2E","最小化","\uE921",()=>{
+            if(fullscreen)FullScreen();
+            WindowState=WindowState.Minimized;
+        }));
+        lights.Children.Add(Light("#28C840",fullscreen?"退出全屏  Esc":"全屏",fullscreen?"\uE73F":"\uE740",FullScreen));
+        return lights;
+    }
+
+    void AddFullscreenControls(bool loaded)
+    {
+        var lights=WindowLights();
+        var capsule=Lens(lights,18);
+        capsule.HorizontalAlignment=HorizontalAlignment.Left;
+        capsule.VerticalAlignment=VerticalAlignment.Top;
+        capsule.Margin=new Thickness(14,10,0,0);
+        shell.Children.Add(capsule);
+        if(!loaded)return;
+
+        // Keep a top-edge target when the document needs the entire screen.
+        var edge=new Border{Height=8,VerticalAlignment=VerticalAlignment.Top,Background=Brushes.Transparent};
+        shell.Children.Add(edge);
+        var delay=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(1900)};
+        void Show(){
+            delay.Stop();
+            capsule.Visibility=Visibility.Visible;
+            if(Theme.Motion)Theme.Reveal(capsule);
+        }
+        delay.Tick+=(_,_)=>{
+            delay.Stop();
+            if(!capsule.IsMouseOver && !edge.IsMouseOver && !capsule.IsKeyboardFocusWithin)
+                capsule.Visibility=Visibility.Hidden;
+        };
+        edge.MouseEnter+=(_,_)=>Show();
+        edge.MouseLeave+=(_,_)=>delay.Start();
+        capsule.MouseEnter+=(_,_)=>delay.Stop();
+        capsule.MouseLeave+=(_,_)=>delay.Start();
+        capsule.Unloaded+=(_,_)=>delay.Stop();
+        delay.Start();
+    }
+
     void Maximize(){
         if(fullscreen){FullScreen();return;}
         WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized;

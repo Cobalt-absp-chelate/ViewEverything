@@ -20,6 +20,8 @@ internal sealed class ArchiveView : ToolbarDocument
     string? revision;
     public ArchiveView(string path,bool preview):base(path,preview)
     {
+        VirtualizingPanel.SetScrollUnit(list,ScrollUnit.Pixel);
+        VirtualizingPanel.SetVirtualizationMode(list,VirtualizationMode.Recycling);
         var searchIcon=Ui.Glyph("\uE721");searchIcon.Margin=new Thickness(7,0,8,0);
         Tools.Children.Add(searchIcon);Tools.Children.Add(search);Tools.Children.Add(Commands.Split());
         summary.Margin=new Thickness(8,0,9,0);summary.SetResourceReference(TextBlock.ForegroundProperty,"Muted");

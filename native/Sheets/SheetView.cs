@@ -263,8 +263,8 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
     private void UpdateScrollLimits()
     {
         if (Sheet is not { } sheet) return;
-        int rows = Math.Min(CellAddress.MaxRows, Math.Max(40, Math.Max(sheet.RowCount, _extraRow + 1) + _surface.RowsVisible));
-        int columns = Math.Min(CellAddress.MaxColumns, Math.Max(12, Math.Max(sheet.ColumnCount, _extraColumn + 1) + _surface.ColumnsVisible));
+        double rows = Math.Min(CellAddress.MaxRows, Math.Max(40, Math.Max(sheet.RowCount, _extraRow + 1) + _surface.RowsVisible));
+        double columns = Math.Min(CellAddress.MaxColumns, Math.Max(12, Math.Max(sheet.ColumnCount, _extraColumn + 1) + _surface.ColumnsVisible));
         _vertical.ViewportSize = _surface.RowsVisible;
         _horizontal.ViewportSize = _surface.ColumnsVisible;
         _vertical.LargeChange = _surface.RowsVisible;
@@ -273,7 +273,7 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
         _horizontal.Maximum = Math.Max(0, columns - _surface.ColumnsVisible);
     }
 
-    private void Scroll(int row, int column)
+    private void Scroll(double row, double column)
     {
         if (Sheet == null) return;
         _vertical.Value = Math.Clamp(row, 0, _vertical.Maximum);
@@ -281,7 +281,7 @@ public sealed class SheetView : UserControl, IDocumentView, IReadingSurface
         RedrawScroll();
     }
 
-    private void RedrawScroll() => _surface.Scroll((int)_vertical.Value, (int)_horizontal.Value);
+    private void RedrawScroll() => _surface.Scroll(_vertical.Value, _horizontal.Value);
 
     private void UpdateSelection(CellAddress address)
     {
