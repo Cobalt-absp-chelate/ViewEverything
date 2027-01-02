@@ -23,9 +23,11 @@ internal sealed partial class Workspace
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint hwnd);
     [StructLayout(LayoutKind.Sequential)]
     struct NativeBounds {public int Left,Top,Right,Bottom;}
+    const int DwmCloak=13;
     const int HitTest=0x84,EnterSizeMove=0x231,ExitSizeMove=0x232;
     nint hwnd;
-    bool userSized,animating;
+    bool userSized,animating,waitingForSize,initialSizeFixed;
+    readonly DispatcherTimer firstFrame=new(DispatcherPriority.Loaded){Interval=TimeSpan.FromMilliseconds(260)};
     Drawing.Rectangle work;
     Size? latestSize;
     IReadingSurface? activeReader;
@@ -42,14 +44,36 @@ internal sealed partial class Workspace
             return Drawing.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         }
     }
+    internal void RestoreHome(Drawing.Rectangle bounds,bool maximized,bool makeFull)
+    {
+        new WindowInteropHelper(this).EnsureHandle();
+        SetPixels(bounds);
+        if(maximized)WindowState=WindowState.Maximized;
+        if(makeFull)Loaded+=EnterFull;
+        void EnterFull(object sender,RoutedEventArgs e){Loaded-=EnterFull;if(!fullscreen)FullScreen();}
+    }
+
     void SetupFrame()
     {
         hwnd=new WindowInteropHelper(this).Handle;
         dismissDeadline.Tick+=(_,_)=>FinishDismiss();
         frameDeadline.Tick+=GeometryFrame;
+        firstFrame.Tick+=(_,_)=>RevealFrame();
+        Closed+=(_,_)=>firstFrame.Stop();
         HwndSource.FromHwnd(hwnd)?.AddHook(FrameMessages);
+        SetRenderMode();
         int radius=2;
         DwmSetWindowAttribute(hwnd,33,ref radius,4);
+    }
+    // Reinitializing the graphics device between tabs allocates overlapping render targets.
+    bool gpuActive;
+    void SetRenderMode()
+    {
+        if(hwnd==0 || HwndSource.FromHwnd(hwnd)?.CompositionTarget is not HwndTarget target)return;
+        bool useGpu=CurrentFile?.View is ModelView or MediaView;
+        gpuActive|=useGpu;
+        var mode=gpuActive?RenderMode.Default:RenderMode.SoftwareOnly;
+        if(target.RenderMode!=mode)target.RenderMode=mode;
     }
     nint FrameMessages(nint handle,int message,nint w,nint l,ref bool handled)
     {
@@ -110,28 +134,38 @@ internal sealed partial class Workspace
         latestSize=null;userSized=false;
         ShowOne(paths[0]);
         if(closing)return;
-        var frame=DesiredFrame(activeReader?.NaturalPageSize??GuessPage(CurrentFile?.View));
-        SetPixels(frame);
+        var known=InitialSize();
+        SetPixels(DesiredFrame(known??GuessPage(CurrentFile?.View)));
         MinWidth=Math.Min(418,work.Width/MonitorScale*.85);
         MinHeight=Math.Min(235,work.Height/MonitorScale*.8);
-        if(Theme.Motion){
-            // Animate the visual tree, keeping the native frame and caption at their final size.
-            root.RenderTransformOrigin=new Point(
-                Math.Clamp((source.Left+source.Width*.5-frame.Left)/frame.Width,0,1),
-                Math.Clamp((source.Top+source.Height*.5-frame.Top)/frame.Height,0,1));
-            var scale=new ScaleTransform();
-            root.RenderTransform=scale;
-            var duration=TimeSpan.FromMilliseconds(Theme.Glass?158:125);
-            var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
-            var reveal=new DoubleAnimation(Theme.Glass ? .948 : .975,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty,reveal);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty,reveal);
-            root.BeginAnimation(OpacityProperty,new DoubleAnimation(.68,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        initialSizeFixed=true;
+        if(known==null && NeedsSize()){
+            int cloak=1;
+            waitingForSize=DwmSetWindowAttribute(hwnd,DwmCloak,ref cloak,4)==0;
+            if(waitingForSize)firstFrame.Start();
         }
         Raise();
         if(closing)return;
         SetWindowPos(hwnd,new nint(-1),0,0,0,0,0x0001|0x0002);
         SetForegroundWindow(hwnd);
+    }
+
+    Size? InitialSize()=>activeReader?.NaturalPageSize??CurrentFile?.View switch{
+        ImageView=>ImageRaster.HeaderSize(CurrentFile.Path,CurrentFile.Format),
+        ModelView or GCodeView=>new Size(860,680),
+        _=>null
+    };
+    bool NeedsSize()=>CurrentFile?.View is ImageView or MediaView or OfficeView or PdfView or BookView or DrawioView;
+
+    void RevealFrame()
+    {
+        firstFrame.Stop();
+        if(!waitingForSize)return;
+        waitingForSize=false;
+        initialSizeFixed=true;
+        if(closing || hwnd==0)return;
+        int cloak=0;
+        DwmSetWindowAttribute(hwnd,DwmCloak,ref cloak,4);
     }
 
     static Size? GuessPage(IDocumentView? view)=>view switch{
@@ -161,6 +195,12 @@ internal sealed partial class Workspace
         if(!IsQuick||closing||!IsVisible||fullscreen||userSized||WindowState!=WindowState.Normal||latestSize==size)return;
         latestSize=size;
         var bounds=DesiredFrame(size);
+        if(waitingForSize){
+            SetPixels(bounds);
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,RevealFrame);
+            return;
+        }
+        if(initialSizeFixed && !QuickEditing)return;
         if(animating&&animationEnd==bounds||!animating&&PixelBounds==bounds)return;
         AnimateBounds(bounds,animating?Math.Max(105,duration-(int)frameClock.ElapsedMilliseconds):170);
     }
@@ -173,6 +213,10 @@ internal sealed partial class Workspace
         StopGeometry();
         animationStart=PixelBounds;
         if(!closing && animationStart==target)return;
+        if(!closing && gpuActive){
+            SetPixels(target);
+            return;
+        }
         animationEnd=target;duration=Theme.Motion?ms:0;
         frameClock.Restart();
         animating=true;

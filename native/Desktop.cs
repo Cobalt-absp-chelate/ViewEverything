@@ -20,16 +20,8 @@ internal record Preferences(string theme="liquid",int transparency=65,string sho
 
 internal sealed class Desktop : Application
 {
-    internal static readonly string Home=
-#if DEBUG
-        Environment.GetEnvironmentVariable("VE_NATIVE_TEST")??
-#endif
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ViewEverything");
-    static readonly string Pipe="ViewEverything.Native-"+Process.GetCurrentProcess().SessionId
-#if DEBUG
-        + (Environment.GetEnvironmentVariable("VE_NATIVE_TEST") != null ? ".Tests-"+Environment.ProcessId : ".Debug")
-#endif
-        ;
+    internal static string Home=>Bootstrap.Home;
+    static string Pipe=>Bootstrap.Pipe;
     static readonly string Config=Path.Combine(Home,"settings.json");
     static readonly string RecentFile=Path.Combine(Home,"recent.json");
     internal static Desktop Instance=>(Desktop)Current;
@@ -44,10 +36,12 @@ internal sealed class Desktop : Application
     Peek? peek;
     bool exiting,themeReady;
     DispatcherTimer? idleRelease;
+    DispatcherTimer? standby;
 
     void PrepareWindow()
     {
         idleRelease?.Stop();
+        standby?.Stop();
         if(themeReady)return;
         Theme.Apply(Settings);
         themeReady=true;
@@ -65,49 +59,56 @@ internal sealed class Desktop : Application
                 if(exiting || HasReaders)return;
                 // After the last reader closes, return its large managed buffers
                 // and allow WIC / Direct3D finalizers to release their resources.
+                ModelView.ClearMeshCache();
                 GC.Collect(GC.MaxGeneration,GCCollectionMode.Aggressive,true,true);
             };
         }
         idleRelease.Stop();
         idleRelease.Start();
+        if(Editors.Count>1 || !Settings.enabled || peek==null)return;
+        if(standby==null){
+            standby=new DispatcherTimer(DispatcherPriority.ApplicationIdle){Interval=TimeSpan.FromSeconds(15)};
+            standby.Tick+=(_,_)=>{
+                standby.Stop();
+                if(exiting||HasReaders||Editors.Count>1||!Settings.enabled||Dispatcher.HasShutdownStarted)return;
+                string command="--tray --resume";
+                if(Editors.Count==1){
+                    var home=Editors[0];
+                    if(!home.CanReturnToHome)return;
+                    var rect=home.PixelBounds;
+                    command=$"--home {rect.X} {rect.Y} {rect.Width} {rect.Height}";
+                }
+                // The graphics device lives for the lifetime of the WPF process.
+                // Only retire after all readers close. Preserve a single blank home window.
+                try{
+                    using var next=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,command){
+                        UseShellExecute=false,CreateNoWindow=true
+                    });
+                    if(next==null)return;
+                    exiting=true;
+                    Shutdown();
+                }catch(System.ComponentModel.Win32Exception){ /* keep the existing tray active */ }
+            };
+        }
+        standby.Stop();
+        standby.Start();
     }
 
-    [STAThread]
-    static void Main(string[] args)
+    internal static void RunReader(Launch request)
     {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        if(args is ["--register"]){
-            try { Integration.Register(); }
-            catch(Exception error) when(error is UnauthorizedAccessException or IOException or System.Security.SecurityException){
-                Environment.ExitCode=1;
-            }
-            return;
-        }
-        using var firstRun=new Mutex(true,@"Local\"+Pipe,out var first);
-        var files=args.Where(File.Exists).Select(Path.GetFullPath).ToArray();
-        if(!first){
-            if(args.Contains("--tray"))return;
-            try {
-                using var client=new NamedPipeClientStream(".",Pipe,PipeDirection.Out);
-                client.Connect(4000);
-                JsonSerializer.Serialize(client,files);
-            } catch(Exception e) when(e is IOException or TimeoutException){ Ui.Error(e); }
-            return;
-        }
-        Directory.CreateDirectory(Home);
         var app=new Desktop {ShutdownMode=ShutdownMode.OnExplicitShutdown};
-        app.Startup+=(_,_)=>app.Start(files,args.Contains("--tray"));
+        app.Startup+=(_,_)=>app.Start(request);
         app.Run();
     }
 
-    void Start(string[] files,bool background)
+    void Start(Launch request)
     {
         try {
             if(File.Exists(Config)) Settings=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Config))??new();
             if(Settings.remember&&File.Exists(RecentFile)) Recent.AddRange(JsonSerializer.Deserialize<string[]>(File.ReadAllText(RecentFile))??[]);
         } catch(Exception e) when(e is IOException or JsonException){ }
-        if(background&&!Settings.enabled)Settings=Settings with {enabled=true};
-        if(!background)PrepareWindow();
+        if(request.FromTray && !Settings.enabled)Settings=Settings with {enabled=true};
+        PrepareWindow();
 #if DEBUG
         if(Environment.GetEnvironmentVariable("VE_NATIVE_TEST") is string folder){
             if(Environment.GetEnvironmentVariable("VE_MEMORY_TEST") is string samples)_=Smoke.Memory(this,folder,samples);
@@ -116,11 +117,16 @@ internal sealed class Desktop : Application
         }
 #endif
         _=Listen();
-        if(background)StartTray();
-        else{
-            Open(files);
-            Dispatcher.BeginInvoke(DispatcherPriority.Background,StartTray);
+        if(request.Bounds is {} bounds){
+            var window=NewWindow(request.Files.Length>0 && request.PreviewOrigin==null);
+            window.RestoreHome(bounds,request.Maximized,request.FullScreen);
+            if(request.Files.Length==0||request.PreviewOrigin!=null)window.Raise();
         }
+        if(request.PreviewOrigin is {} origin)Preview(request.Files,origin);
+        else if(request.Files.Length>0 || request.Bounds==null)Open(request.Files,separate:request.Split?true:null);
+        if(request.Settings)ActiveEditor?.ShowSettings();
+        if(request.NewWindow)NewWindow().Raise();
+        Dispatcher.BeginInvoke(DispatcherPriority.Background,StartTray);
     }
 
     void StartTray()
@@ -274,6 +280,7 @@ internal sealed class Desktop : Application
     protected override void OnExit(ExitEventArgs e)
     {
         idleRelease?.Stop();
+        standby?.Stop();
         stop.Cancel();
         peek?.Dispose();
         if(tray!=null){tray.Visible=false;tray.Dispose();}

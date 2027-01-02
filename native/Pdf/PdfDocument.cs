@@ -231,22 +231,28 @@ internal sealed partial class PdfDocument : IDisposable
                 5500 / Math.Max(points.Width, points.Height));
             int width = Math.Max(1, (int)Math.Round(points.Width * scale));
             int height = Math.Max(1, (int)Math.Round(points.Height * scale));
-            IntPtr bitmap = FPDFBitmap_Create(width, height, 0);
-            if (bitmap == IntPtr.Zero) throw new IOException("无法创建 PDF 页面图像。");
+            // Let PDFium draw directly into the destination bitmap. Format 3 is BGRx.
+            var source=new WriteableBitmap(width,height,96,96,PixelFormats.Bgr32,null);
+            source.Lock();
+            IntPtr bitmap=IntPtr.Zero;
             try
             {
-                FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
-                FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, Annotation | (printing ? Printing : 0));
-                if (_form != IntPtr.Zero) FPDF_FFLDraw(_form, bitmap, page, 0, 0, width, height, 0, printing ? Printing : 0);
+                bitmap=FPDFBitmap_CreateEx(width,height,3,source.BackBuffer,source.BackBufferStride);
+                if(bitmap==IntPtr.Zero)throw new IOException("无法创建 PDF 页面图像。");
+                FPDFBitmap_FillRect(bitmap,0,0,width,height,0xffffffff);
+                FPDF_RenderPageBitmap(bitmap,page,0,0,width,height,0,Annotation | (printing?Printing:0));
+                if(_form!=IntPtr.Zero)FPDF_FFLDraw(_form,bitmap,page,0,0,width,height,0,printing?Printing:0);
                 cancellation.ThrowIfCancellationRequested();
-                int stride = FPDFBitmap_GetStride(bitmap);
-                BitmapSource source = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr32, null,
-                    FPDFBitmap_GetBuffer(bitmap), stride * height, stride);
-                source.Freeze();
-                return new PdfSnapshot(source, points, includeText ? ReadGlyphs(page) : [],
-                    includeText ? ReadComments(page) : []) { Fields = includeText ? ReadFields(page) : [] };
+                source.AddDirtyRect(new Int32Rect(0,0,width,height));
             }
-            finally { FPDFBitmap_Destroy(bitmap); }
+            finally
+            {
+                if(bitmap!=IntPtr.Zero)FPDFBitmap_Destroy(bitmap);
+                source.Unlock();
+            }
+            source.Freeze();
+            return new PdfSnapshot(source,points,includeText?ReadGlyphs(page):[],
+                includeText?ReadComments(page):[]){Fields=includeText?ReadFields(page):[]};
         });
     }
 

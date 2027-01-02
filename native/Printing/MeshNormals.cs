@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Threading;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
@@ -8,17 +9,57 @@ namespace ViewEverything.Native;
 
 internal sealed partial class ModelView
 {
+    // Large scratch arrays have no reason to survive until the next gen-2 GC.
+    // This buffer never escapes BuildNormals. Its indexer remains bounds-checked.
+    private sealed unsafe class Scratch<T>:IDisposable where T:unmanaged
+    {
+        readonly T[]? small;
+        T* block;
+        internal int Length {get;}
+        internal Scratch(int length)
+        {
+            Length=length;
+            if((long)length*sizeof(T)<81920)small=new T[length];
+            else block=(T*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)length,(nuint)sizeof(T));
+        }
+        internal Span<T> Span=>small!=null?small:new Span<T>(block,Length);
+        internal ref T this[int i]{
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+            get{
+                if((uint)i>=(uint)Length)throw new IndexOutOfRangeException();
+                if(block!=null)return ref block[i];
+                return ref small![i];
+            }
+        }
+        public void Dispose()
+        {
+            System.Runtime.InteropServices.NativeMemory.Free(block);
+            block=null;
+        }
+    }
+
     internal static MeshGeometry3D WithNormals(MeshGeometry3D mesh,CancellationToken token)
-        => BuildNormals(mesh,token,false);
+        => BuildNormals(mesh,token,false,out _);
 
     // Join corners through smooth shared edges only. Flat facets stay independent
     // across creases; touching shells that share just a point remain separate.
-    static MeshGeometry3D BuildNormals(MeshGeometry3D mesh,CancellationToken token,bool mirrored)
+    static MeshGeometry3D BuildNormals(MeshGeometry3D mesh,CancellationToken token,bool mirrored,out bool solid)
+        =>BuildNormals(new MeshItems<Point3D>(mesh.Positions),new MeshItems<int>(mesh.TriangleIndices),mesh.TextureCoordinates,token,mirrored,out solid);
+
+    readonly struct MeshItems<T>(IList<T> data):IReadOnlyList<T>
+    {
+        public T this[int i]=>data[i];
+        public int Count=>data.Count;
+        public IEnumerator<T> GetEnumerator()=>data.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+
+    static MeshGeometry3D BuildNormals<TPoints,TIndices>(TPoints points,TIndices indices,PointCollection uv,
+        CancellationToken token,bool mirrored,out bool solid)
+        where TPoints:IReadOnlyList<Point3D> where TIndices:IReadOnlyList<int>
     {
         token.ThrowIfCancellationRequested();
-        var points=mesh.Positions;
-        var indices=mesh.TriangleIndices;
-        var uv=mesh.TextureCoordinates;
+        solid=false;
         bool textured=uv.Count==points.Count && points.Count!=0;
         int count=indices.Count==0?points.Count:indices.Count;
         if(count%3!=0 || count>3*FaceBudget || points.Count>3*FaceBudget)
@@ -26,8 +67,8 @@ internal sealed partial class ModelView
 
         // The same scratch table serves three passes: vertex weld, duplicate
         // removal and edge lookup. Entries store indices into existing buffers.
-        int[] slots=new int[Math.Max(points.Count,count)*4/3+7];
-        int[] welded=new int[points.Count];
+        using var slots=new Scratch<int>(Math.Max(points.Count,count)*4/3+7);
+        using var welded=new Scratch<int>(points.Count);
         int Slot(int hash)=>(int)((uint)hash%(uint)slots.Length);
         int Next(int slot)=>slot+1==slots.Length?0:slot+1;
         for(int i=0;i<points.Count;i++){
@@ -40,9 +81,9 @@ internal sealed partial class ModelView
             welded[i]=slots[slot]-1;
         }
 
-        Array.Clear(slots);
-        var corners=new int[count];
-        var faces=new Vector3D[count/3];
+        slots.Span.Clear();
+        using var corners=new Scratch<int>(count);
+        using var faces=new Scratch<Vector3D>(count/3);
         int used=0;
         int Source(int i)=>indices.Count==0?i:indices[i];
         int Vertex(int i)=>welded[corners[i]];
@@ -78,19 +119,19 @@ internal sealed partial class ModelView
         if(used==0)return new MeshGeometry3D();
 
         // Negative roots store the number of corners in each smoothing group.
-        Array.Clear(slots);
+        slots.Span.Clear();
         var parent=slots;
         int groups=used;
-        var patches=new int[used/3];
-        Array.Fill(patches,-1);
-        static int Root(int[] table,int i){
+        using var patches=new Scratch<int>(used/3);
+        patches.Span.Fill(-1);
+        static int Root(Scratch<int> table,int i){
             while(table[i]>=0){
                 if(table[table[i]]>=0)table[i]=table[table[i]];
                 i=table[i];
             }
             return i;
         }
-        static bool Union(int[] table,int a,int b){
+        static bool Union(Scratch<int> table,int a,int b){
             a=Root(table,a);b=Root(table,b);
             if(a==b)return false;
             if(table[a]>table[b])(a,b)=(b,a);
@@ -106,27 +147,52 @@ internal sealed partial class ModelView
         // First isolate planar fans. A rounded bevel can meet a plane at a
         // shallow angle, but its normals must not interpolate across the cap.
         const double coplanar=.99999999;
-        var adjacent=new int[used];
+        using var adjacent=new Scratch<int>(used);
+        int paired=0;
+        bool manifold=true;
+        using var shells=new Scratch<int>(used/3);
+        shells.Span.Fill(-1);
         for(int i=0;i<used;i++){
             if((i&4095)==0)token.ThrowIfCancellationRequested();
             int j=Following(i),a=Vertex(i),b=Vertex(j);
             int slot=Slot(HashCode.Combine(Math.Min(a,b),Math.Max(a,b)));
             while(slots[slot]!=0){
-                int prev=slots[slot]-1,next=Following(prev);
+                int prev=Math.Abs(slots[slot])-1,next=Following(prev);
                 int u=Vertex(prev),v=Vertex(next);
                 if(u==b && v==a){
+                    if(slots[slot]<0)manifold=false;
+                    slots[slot]=-Math.Abs(slots[slot]);
+                    paired++;
+                    Union(shells,i/3,prev/3);
                     double cosine=Vector3D.DotProduct(faces[prev/3],faces[i/3]);
                     if(cosine>=coplanar)Union(patches,i/3,prev/3);
                     if(cosine>creaseCosine)adjacent[i]=prev+1;
                     break;
                 }
-                if(u==a && v==b)break;
+                if(u==a && v==b){manifold=false;break;}
                 slot=Next(slot);
             }
             if(slots[slot]==0)slots[slot]=i+1;
         }
 
-        Array.Fill(parent,-1,0,used);
+        // Only cull back faces when every edge is paired and every independent
+        // shell has positive signed volume. Sheets and inverted shells stay two-sided.
+        if(manifold && paired*2==used){
+            var volumes=new System.Collections.Generic.Dictionary<int,double>();
+            for(int i=0;i<used;i+=3){
+                if((i&4095)==0)token.ThrowIfCancellationRequested();
+                int root=Root(shells,i/3);
+                var origin=points[corners[root*3]];
+                var a=points[corners[i]]-origin;
+                var b=points[corners[i+1]]-origin;
+                var c=points[corners[i+2]]-origin;
+                volumes.TryGetValue(root,out double volume);
+                volumes[root]=volume+Vector3D.DotProduct(a,Vector3D.CrossProduct(b,c));
+            }
+            solid=true;
+            foreach(double volume in volumes.Values)if(!(volume>0)){solid=false;break;}
+        }
+        parent.Span[..used].Fill(-1);
         for(int i=0;i<used;i++){
             if((i&4095)==0)token.ThrowIfCancellationRequested();
             int prev=adjacent[i]-1;
@@ -142,7 +208,7 @@ internal sealed partial class ModelView
 
         // Corner-angle weights make the result independent of a quad's diagonal.
         var mapping=adjacent;
-        Array.Clear(mapping);
+        mapping.Span.Clear();
         var output=new Point3DCollection(groups);
         var normals=new Vector3DCollection(groups);
         var triangles=new Int32Collection(used);
@@ -181,7 +247,16 @@ internal sealed partial class ModelView
             Positions=new Point3DCollection{new(0,0,0),new(1,0,0),new(1,1,0),new(0,1,0),new(1,0,1),new(0,0,0)},
             TriangleIndices=new Int32Collection{0,1,2, 5,2,3, 2,1,4, 2,1,5, 1,1,4}
         };
-        var clean=WithNormals(mesh,CancellationToken.None);
+        var clean=BuildNormals(mesh,CancellationToken.None,false,out bool sheet);
+        check(!sheet,"open surfaces keep both sides");
+        var closed=new MeshGeometry3D{
+            Positions=new Point3DCollection{new(0,0,0),new(1,0,0),new(0,1,0),new(0,0,1)},
+            TriangleIndices=new Int32Collection{0,2,1,0,1,3,0,3,2,1,2,3}
+        };
+        BuildNormals(closed,CancellationToken.None,false,out bool solid);
+        check(solid,"outward closed solid");
+        BuildNormals(closed,CancellationToken.None,true,out bool inverted);
+        check(!inverted,"inverted shells keep interiors");
         check(clean.TriangleIndices.Count==9 && clean.Positions.Count==7,"welded planar quad, sharp side and face cleanup");
         bool flat=true;
         for(int i=0;i<6;i++)flat&=clean.Normals[clean.TriangleIndices[i]]==new Vector3D(0,0,1);
@@ -197,7 +272,7 @@ internal sealed partial class ModelView
         for(int i=0;i<mesh.Positions.Count;i++){
             var p=mesh.Positions[i];mesh.Positions[i]=new Point3D(-p.X,p.Y,p.Z);
         }
-        var mirror=BuildNormals(mesh,CancellationToken.None,true);
+        var mirror=BuildNormals(mesh,CancellationToken.None,true,out _);
         check(mirror.Normals[mirror.TriangleIndices[0]].Z>.99,"mirrored mesh winding corrected");
         var cap=new MeshGeometry3D();
         cap.Positions.Add(new Point3D());

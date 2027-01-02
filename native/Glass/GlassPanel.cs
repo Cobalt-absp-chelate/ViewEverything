@@ -189,6 +189,7 @@ public sealed class GlassPanel : Decorator
     private void UpdateEffect()
     {
         bool hardware = RenderOptions.ProcessRenderMode != System.Windows.Interop.RenderMode.SoftwareOnly
+                     && (PresentationSource.FromVisual(this)?.CompositionTarget as System.Windows.Interop.HwndTarget)?.RenderMode != System.Windows.Interop.RenderMode.SoftwareOnly
                      && RenderCapability.IsPixelShaderVersionSupported(3, 0);
 
         if (lens?.UsesHardware != hardware)

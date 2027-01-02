@@ -173,8 +173,10 @@ internal static partial class Smoke
             var bounds=new System.Drawing.Rectangle(140,140,48,48);
             app.Preview([scan],bounds);
             quick=app.Quick!;
+            var firstPhotoBounds=quick.PixelBounds;
             await Task.Delay(620);
             Log("Landscape: "+quick.PixelBounds);
+            Check(firstPhotoBounds==quick.PixelBounds,"no second resize after image load");
             Check(quick.ActualWidth>quick.ActualHeight*1.5,"landscape frame");
             await quick.RecognizeAsync();
             Log("OCR "+quick.RecognizedText?.Text);

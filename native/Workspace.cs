@@ -90,6 +90,8 @@ internal sealed partial class Workspace : Window
     ScrollViewer? tabScroll;
     bool forced,closing,closeStarted,fullscreen,gridVisible;
     internal bool IsClosing=>closing;
+    internal bool CanReturnToHome=>!IsQuick && !closing && !fullscreen && settings==null && IsEnabled && IsActive &&
+        WindowState==WindowState.Normal && CurrentFile==null && Documents.Count==0 && Mouse.Captured==null;
     Drawing.Rectangle origin;
     Rect normal;
     WindowState beforeFull;
@@ -181,9 +183,10 @@ internal sealed partial class Workspace : Window
         var previous=CurrentFile;
         CurrentFile=d;
         host.Child=d.Activate();
+        SetRenderMode();
         if(previous!=d){
             RefreshTheme(true);
-            if(!IsQuick || IsVisible)Theme.Reveal(host);
+            if(IsVisible && !gpuActive)Theme.Reveal(host);
             TrimIdle();
         }
         else RefreshTabs();
@@ -194,8 +197,15 @@ internal sealed partial class Workspace : Window
         var total=GC.GetGCMemoryInfo();
         var low=total.MemoryLoadBytes>total.HighMemoryLoadThresholdBytes*.8;
         int warm=low?0:2;
+        long remaining=48L*1024*1024;
         foreach(var d in Documents.Where(x=>x!=CurrentFile&&x.View!=null&&!x.Dirty).OrderByDescending(x=>x.LastUse)){
-            if(warm--<=0||DateTime.UtcNow-d.LastUse>TimeSpan.FromMinutes(2)||new FileInfo(d.Path) is {Exists:true,Length:>16777216})d.Dispose();
+            long bytes=d.View switch{
+                ImageView image=>image.CacheBytes,
+                ModelView model=>model.CacheBytes,
+                _=>0
+            };
+            if(warm--<=0||bytes>remaining||DateTime.UtcNow-d.LastUse>TimeSpan.FromMinutes(2)||new FileInfo(d.Path) is {Exists:true,Length:>16777216})d.Dispose();
+            else remaining-=bytes;
         }
     }
     internal bool CanClose()=>Documents.All(Confirm);
@@ -336,6 +346,7 @@ internal sealed partial class Workspace : Window
         ReleaseCommands();host.Child=null;
         doc.SetMode(mode);
         host.Child=doc.Activate();
+        SetRenderMode();
         RefreshTheme(true);
         if(Theme.Motion)Theme.Reveal(host);
     }
@@ -346,8 +357,10 @@ internal sealed partial class Workspace : Window
         slideTimer.Stop();
         sequence++;
         QuickEditing=!QuickEditing;
+        initialSizeFixed=false;latestSize=null;
         ReleaseCommands();host.Child=null;doc.Dispose();
         host.Child=doc.Activate();
+        SetRenderMode();
         if(QuickEditing){
             if(doc.View is ImageView image)image.StartQuickAction(rotateRight);
             if(doc.View is MediaView media)media.BeginTrimming();
@@ -384,15 +397,20 @@ internal sealed partial class Workspace : Window
         if(CurrentFile is {} old&&!Confirm(old)){slideTimer.Stop();return;}
         QuickEditing=false;
         ReleaseCommands();
-        latestSize=null;userSized=false;
+        latestSize=null;userSized=false;initialSizeFixed=false;
         host.Child=null;CurrentFile=null;
         foreach(var d in Documents)d.Dispose();
         Documents.Clear();
         var next=QueueFile(path);
         next.Format=format;
         Select(next);
-        if(IsVisible&&!fullscreen&&WindowState==WindowState.Normal)
-            AnimateBounds(DesiredFrame(activeReader?.NaturalPageSize??GuessPage(CurrentFile?.View)),125);
+        if(IsVisible&&!fullscreen&&WindowState==WindowState.Normal){
+            var known=InitialSize();
+            if(known!=null || !NeedsSize()){
+                AnimateBounds(DesiredFrame(known),125);
+                if(waitingForSize)RevealFrame();
+            }
+        }
     }
     int pendingSteps;
     bool navigating;
@@ -460,7 +478,7 @@ internal sealed partial class Workspace : Window
         closing=true;sequence++;slideTimer.Stop();
         root.IsHitTestVisible=false;
         dismissDeadline.Start();
-        if(!Theme.Motion || WindowState==WindowState.Minimized){FinishDismiss();return;}
+        if(waitingForSize || !Theme.Motion || WindowState==WindowState.Minimized){FinishDismiss();return;}
         if(fullscreen)FullScreen();
         if(WindowState!=WindowState.Normal)WindowState=WindowState.Normal;
         MinWidth=90;MinHeight=64;

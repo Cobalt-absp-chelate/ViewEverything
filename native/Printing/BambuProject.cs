@@ -128,11 +128,28 @@ internal sealed partial class ModelView
         return result;
     }
 
+    // Keep at most one recently rendered, immutable mesh while the user
+    // toggles Quick Look. Thumbnails, decoded plates and controls are not cached.
+    sealed record HotMesh(string Path,long Length,DateTime Written,int? Plate,List<Piece> Parts);
+    static HotMesh? lastMesh;
+    static readonly System.Threading.Timer expireMesh=new(_=>ClearMeshCache());
+    internal static void ClearMeshCache()=>Interlocked.Exchange(ref lastMesh,null);
+
     private static object ReadProjectItem(string file,Project project,ProjectItem item,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(item.Mode==ProjectMode.Model){
+            var info=new FileInfo(file);
+            var last=Volatile.Read(ref lastMesh);
+            if(last!=null && last.Path==file && last.Length==info.Length && last.Written==info.LastWriteTimeUtc &&
+                last.Plate==item.Plate?.Number)return last.Parts;
+            ClearMeshCache();
             var pieces=ReadPackage(file,".3mf",token,item.Plate,project);
+            long size=pieces.Select(p=>p.Geometry).Distinct().Sum(g=>48L*g.Positions.Count+4L*g.TriangleIndices.Count);
+            if(size is >1_000_000 and <=24_000_000 && !token.IsCancellationRequested){
+                Volatile.Write(ref lastMesh,new HotMesh(file,info.Length,info.LastWriteTimeUtc,item.Plate?.Number,pieces));
+                expireMesh.Change(8000,Timeout.Infinite);
+            }
             if(pieces.Count==0)throw new InvalidDataException("该打印盘缺少模型网格。");
             return pieces;
         }

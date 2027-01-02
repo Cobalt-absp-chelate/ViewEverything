@@ -92,11 +92,8 @@ internal static class PdfNative
     [DllImport(Library)] internal static extern float FPDF_GetPageWidthF(IntPtr page);
     [DllImport(Library)] internal static extern float FPDF_GetPageHeightF(IntPtr page);
     [DllImport(Library)] internal static extern uint FPDF_GetPageLabel(IntPtr document, int index, IntPtr buffer, uint length);
-    [DllImport(Library)] internal static extern IntPtr FPDFBitmap_Create(int width, int height, int alpha);
     [DllImport(Library)] internal static extern int FPDFBitmap_FillRect(IntPtr bitmap, int x, int y, int width, int height, uint color);
     [DllImport(Library)] internal static extern void FPDFBitmap_Destroy(IntPtr bitmap);
-    [DllImport(Library)] internal static extern IntPtr FPDFBitmap_GetBuffer(IntPtr bitmap);
-    [DllImport(Library)] internal static extern int FPDFBitmap_GetStride(IntPtr bitmap);
     [DllImport(Library)] internal static extern void FPDF_RenderPageBitmap(IntPtr bitmap, IntPtr page, int x, int y, int width, int height, int rotate, int flags);
     [DllImport(Library)] internal static extern int FPDF_PageToDevice(IntPtr page, int startX, int startY, int width, int height, int rotate, double pageX, double pageY, out int deviceX, out int deviceY);
     [DllImport(Library)] internal static extern int FPDF_DeviceToPage(IntPtr page, int startX, int startY, int width, int height, int rotate, int deviceX, int deviceY, out double pageX, out double pageY);

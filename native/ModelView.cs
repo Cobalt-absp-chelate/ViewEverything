@@ -10,14 +10,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 using Assimp;
 using Material=System.Windows.Media.Media3D.Material;
 using Color=System.Windows.Media.Color;
-
 
 namespace ViewEverything.Native;
 
@@ -39,8 +37,9 @@ internal sealed partial class ModelView:PrintDocument
     int selected=-1;
     bool showingPath;
     internal bool DisplayingToolpath=>showingPath;
+    internal long CacheBytes=>meshes.Select(p=>p.Geometry).Distinct().Sum(g=>48L*g.Positions.Count+4L*g.TriangleIndices.Count);
     static readonly SemaphoreSlim Imports=new(1,1);
-    record Piece(string Name,MeshGeometry3D Geometry,Material Surface,Vector3D Offset=default);
+    record Piece(string Name,MeshGeometry3D Geometry,Material Surface,Vector3D Offset=default,bool Solid=false);
 
     internal ModelView(string path,bool preview,string detectedExtension):base(path,preview)
     {
@@ -68,6 +67,7 @@ internal sealed partial class ModelView:PrintDocument
         bg.Children.Add(Backdrop);
         Layout.Children.Add(bg);bg.Children.Add(viewport);
         viewport.Camera=camera;
+
         stage.Children.Add(new AmbientLight(Color.FromRgb(107,111,118)));
         stage.Children.Add(new DirectionalLight(Color.FromRgb(162,161,159),new Vector3D(.6,-.8,-1)));
         stage.Children.Add(new DirectionalLight(Color.FromRgb(99,110,127),new Vector3D(-1,.35,.7)));
@@ -107,7 +107,8 @@ internal sealed partial class ModelView:PrintDocument
         for(int i=0;i<meshes.Count;i++){
             if(selected>=0&&i!=selected)continue;
             var part=meshes[i];var material=assigned.GetValueOrDefault(i,part.Surface);
-            var node=new GeometryModel3D(part.Geometry,material){BackMaterial=material};
+            var node=new GeometryModel3D(part.Geometry,material){BackMaterial=part.Solid?null:material};
+
             if(part.Offset!=default)node.Transform=new TranslateTransform3D(part.Offset);
             node.Freeze();
             model.Children.Add(node);
@@ -127,10 +128,18 @@ internal sealed partial class ModelView:PrintDocument
         Orbit(yaw.Angle,pitch.Angle);
         Notice($"{model.Children.Count:N0} 个部件   ·   {count:N0} 个三角面   ·   {bounds.SizeX:G4} × {bounds.SizeY:G4} × {bounds.SizeZ:G4}");
     }
+    static Material PrintSurface(Brush color)
+    {
+        var matte=new DiffuseMaterial(color);
+        matte.Freeze();
+        return matte;
+    }
     static Material Surface(Brush color)
     {
         var group=new MaterialGroup();
-        group.Children.Add(new DiffuseMaterial(color));group.Children.Add(new SpecularMaterial(Theme.Paint("#28405260"),24));group.Freeze();return group;
+        group.Children.Add(new DiffuseMaterial(color));
+
+        group.Children.Add(new SpecularMaterial(Theme.Paint("#28405260"),24));group.Freeze();return group;
     }
 
     static List<Piece> Load(string path,string ext,CancellationToken token)

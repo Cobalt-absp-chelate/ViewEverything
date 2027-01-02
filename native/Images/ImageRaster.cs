@@ -24,7 +24,7 @@ internal static class ImageRaster
     private const long MaxDocumentPixels = 120_000_000;
     private const int MaxFrames = 240;
 
-    internal sealed record Picture(BitmapSource Bitmap, TimeSpan Delay, PhotoColor? Color = null);
+    internal sealed record Picture(BitmapSource Bitmap, TimeSpan Delay, PhotoColor? Color = null, BitmapSource? Fit = null);
     internal sealed record Loaded(IReadOnlyList<Picture> Pictures, bool Animated, bool Limited);
     internal sealed record ExportFormat(string Name, string Extension);
     internal readonly record struct Adjustment(double Exposure, double Contrast, double Saturation,
@@ -116,6 +116,31 @@ internal static class ImageRaster
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         // DisplayColor applies the profile explicitly. WPF would otherwise apply it twice.
         var decoder = BitmapDecoder.Create(file, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+        // Retain the encoded source for full-resolution edits, export, OCR and 1:1 zoom.
+        // At fit zoom only the screen-sized decode is uploaded to the compositor.
+        if(decoder is JpegBitmapDecoder or PngBitmapDecoder && file.Length<=32*1024*1024 && decoder.Frames.Count==1){
+            var first=decoder.Frames[0];
+            long area=ValidateSize(first.PixelWidth,first.PixelHeight);
+            if(area>6_000_000 && file.Length<area*2 && GetOrientation(first)<=1 && CanScaleDirectly(first)){
+                file.Position=0;
+                byte[] bytes=GC.AllocateUninitializedArray<byte>((int)file.Length);
+                file.ReadExactly(bytes);
+                cancellation.ThrowIfCancellationRequested();
+                var source=BitmapDecoder.Create(new MemoryStream(bytes,false),BitmapCreateOptions.PreservePixelFormat|
+                    BitmapCreateOptions.IgnoreColorProfile,BitmapCacheOption.None).Frames[0];
+                var full=DisplayColor(source,out var profile,true);
+                var fit=new BitmapImage();
+                fit.BeginInit();
+                fit.StreamSource=new MemoryStream(bytes,false);
+                fit.CacheOption=BitmapCacheOption.OnLoad;
+                fit.CreateOptions=BitmapCreateOptions.IgnoreColorProfile;
+                if(first.PixelWidth>=first.PixelHeight)fit.DecodePixelWidth=2048;
+                else fit.DecodePixelHeight=2048;
+                fit.EndInit();
+                cancellation.ThrowIfCancellationRequested();
+                return new Loaded([new Picture(full,TimeSpan.FromMilliseconds(100),profile,Frozen(fit))],false,false);
+            }
+        }
         // A compressed TIFF can expand to hundreds of MiB. Keep an immutable copy
         // of the encoded data when it is much smaller than all decoded pages.
         // The first pages are warmed here; the rest stay WIC-backed until drawn.
@@ -194,11 +219,23 @@ internal static class ImageRaster
             int duration = Math.Clamp((int)image.AnimationDelay * 10, 25, 10_000);
             cancellation.ThrowIfCancellationRequested();
             using var pixelData = image.GetPixelsUnsafe();
-            var bgra = pixelData.ToByteArray(PixelMapping.BGRA) ?? throw new InvalidDataException("无法读取图像像素。");
-            cancellation.ThrowIfCancellationRequested();
-            transform?.ToSrgb(bgra, cancellation);
-            int width = (int)image.Width;
-            var bitmap = BitmapSource.Create(width, (int)image.Height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
+            int width=(int)image.Width,height=(int)image.Height,stride=width*4;
+            var bitmap=new WriteableBitmap(width,height,96,96,PixelFormats.Bgra32,null);
+            // Translate bounded strips directly into the destination, including alpha.
+            // The native decoder and a second full-size managed copy used to overlap.
+            int rows=Math.Max(1,80_000/stride);
+            bitmap.Lock();
+            try{
+                for(int y=0;y<height;y+=rows){
+                    cancellation.ThrowIfCancellationRequested();
+                    int take=Math.Min(rows,height-y);
+                    var strip=pixelData.ToByteArray(0,y,(uint)width,(uint)take,PixelMapping.BGRA);
+                    if(strip==null || strip.Length!=stride*take)throw new InvalidDataException("无法读取图像像素。");
+                    transform?.ToSrgb(strip,cancellation);
+                    System.Runtime.InteropServices.Marshal.Copy(strip,0,bitmap.BackBuffer+y*bitmap.BackBufferStride,strip.Length);
+                }
+                bitmap.AddDirtyRect(new Int32Rect(0,0,width,height));
+            }finally{bitmap.Unlock();}
             pictures.Add(new Picture(Frozen(bitmap), TimeSpan.FromMilliseconds(duration), color));
         }
 
@@ -299,6 +336,23 @@ internal static class ImageRaster
             return false;
         return Regex.Replace(value, "url\\(\\s*['\"]?#[^()'\"\\s]+['\"]?\\s*\\)", "",
             RegexOptions.IgnoreCase).IndexOf("url", StringComparison.OrdinalIgnoreCase) < 0;
+    }
+
+    private static bool CanScaleDirectly(BitmapFrame frame)
+    {
+        try{return frame.ColorContexts is not {Count:>0} && frame.Format!=PixelFormats.Cmyk32;}
+        catch(Exception e) when(e is not OutOfMemoryException){return false;}
+    }
+
+    internal static Size? HeaderSize(string path,string format)
+    {
+        if(format is not (".jpg" or ".png" or ".gif" or ".bmp" or ".tiff" or ".ico"))return null;
+        try{
+            using var input=File.OpenRead(path);
+            var frame=BitmapDecoder.Create(input,BitmapCreateOptions.DelayCreation|BitmapCreateOptions.IgnoreColorProfile,
+                BitmapCacheOption.None).Frames[0];
+            return GetOrientation(frame) is >=5 and <=8 ? new Size(frame.PixelHeight,frame.PixelWidth) : new Size(frame.PixelWidth,frame.PixelHeight);
+        }catch(Exception e) when(e is not OutOfMemoryException){return null;}
     }
 
     private static int GetOrientation(BitmapFrame frame)

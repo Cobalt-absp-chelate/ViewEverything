@@ -41,6 +41,17 @@ internal static class PhotoColorSmoke
         var probe=new byte[8];
         copied.CopyPixels(probe,8,0);
         check(copied.IsFrozen && probe.AsSpan().SequenceEqual(new byte[]{1,2,3,0,4,5,6,255}),"lossless BGRA and alpha");
+        string webp=Path.Combine(folder,"strips.webp");
+        using(var img=new MagickImage(new MagickColor("#3973AA"),1500,95)){
+            img.Settings.SetDefine(MagickFormat.WebP,"lossless",true);
+            img.Write(webp,MagickFormat.WebP);
+        }
+        var strips=(await ImageRaster.ReadAsync(webp,".webp",default)).Pictures[0].Bitmap;
+        foreach(var row in new[]{0,13,94}){
+            var color=new byte[4];
+            strips.CopyPixels(new System.Windows.Int32Rect(4,row,1,1),color,4,0);
+            check(color.AsSpan().SequenceEqual(new byte[]{170,115,57,255}),"WebP strip "+row);
+        }
         string path=Path.Combine(folder,"tagged-srgb.tiff");
         using(var source=new MagickImage(new MagickColor("#bd7954"),8,8))
         {

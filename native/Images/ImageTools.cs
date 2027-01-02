@@ -160,7 +160,7 @@ public sealed partial class ImageView
         }
     }
 
-    private void ShowInfo()
+    private async void ShowInfo()
     {
         if (document is null)
             return;
@@ -177,6 +177,12 @@ public sealed partial class ImageView
         {
             rows.Add(("源色彩空间", color.Source));
             rows.Add(("显示转换", color.Display));
+        }
+        if(imageProperties.Length==0){
+            try{imageProperties=await Task.Run(()=>ImageInspection.Metadata(path,detectedExtension),lifetime.Token);}
+            catch(OperationCanceledException){return;}
+            catch(Exception e){Debug.WriteLine(e.Message);}
+            if(disposed||!IsVisible)return;
         }
         rows.AddRange(imageProperties);
         foreach (var (label, value) in rows)

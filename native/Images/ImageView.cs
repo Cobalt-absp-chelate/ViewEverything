@@ -220,6 +220,7 @@ public sealed partial class ImageView : UserControl, IDocumentView
         };
     }
 
+    internal long CacheBytes=>document?.Pictures.Sum(p=>(long)(p.Fit??p.Bitmap).PixelWidth*(p.Fit??p.Bitmap).PixelHeight*4)??0;
     public bool IsDirty => history.Values.Any(edits => !ReferenceEquals(edits.Current, edits.Saved));
     public event EventHandler? DirtyChanged;
 
@@ -254,7 +255,6 @@ public sealed partial class ImageView : UserControl, IDocumentView
             Status(loaded.Limited ? "图片帧数或总尺寸过大，已载入部分帧。" : "");
             if (preview && loaded.Animated)
                 StartPlayback();
-            imageProperties = await Task.Run(() => ImageInspection.Metadata(path, detectedExtension), cancellation);
         }
         catch (OperationCanceledException) when (disposed)
         {
@@ -330,7 +330,8 @@ public sealed partial class ImageView : UserControl, IDocumentView
         if (tiffMode)
             DisplayTiff(reset);
         else if (Current is { } state)
-            canvas.Update(state.Bitmap, state.Marks, reset);
+            canvas.Update(state.Bitmap, state.Marks, reset,
+                document?.Pictures[frame] is {} original && ReferenceEquals(state.Bitmap,original.Bitmap) ? original.Fit : null);
         if (!tiffMode)
             ReportSize();
         UpdateCommands();

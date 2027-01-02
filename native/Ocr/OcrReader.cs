@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.WindowsRuntime;
+using WinRT;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -59,9 +59,8 @@ public static class OcrReader
             throw new InvalidOperationException("当前 Windows 没有可用的 OCR 语言。可在语言和区域设置中安装文字识别语言包。");
 
         var prepared = Resize(source, OcrEngine.MaxImageDimension);
-        byte[] pixels = LuminancePixels(prepared, token);
-        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Gray8,
-            prepared.PixelWidth, prepared.PixelHeight, BitmapAlphaMode.Ignore);
+        using var bitmap = new SoftwareBitmap(BitmapPixelFormat.Gray8,prepared.PixelWidth,prepared.PixelHeight,BitmapAlphaMode.Ignore);
+        WriteLuminance(prepared,bitmap,token);
 
         var results = new List<Recognition>();
         Exception? failure = null;
@@ -132,33 +131,45 @@ public static class OcrReader
         return resized;
     }
 
-    private static byte[] LuminancePixels(BitmapSource source, CancellationToken token)
+    [ComImport,Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMemoryBufferByteAccess
     {
-        int width = source.PixelWidth;
-        int height = source.PixelHeight;
-        byte[] gray = new byte[checked(width * height)];
-        if (source.Format == PixelFormats.Gray8)
-        {
-            source.CopyPixels(gray, width, 0);
-            return gray;
+        void GetBuffer(out IntPtr data,out uint capacity);
+    }
+
+    private static unsafe void WriteLuminance(BitmapSource source,SoftwareBitmap target,CancellationToken token)
+    {
+        int width=source.PixelWidth,height=source.PixelHeight;
+        using var buffer=target.LockBuffer(BitmapBufferAccessMode.Write);
+        using var reference=buffer.CreateReference();
+        var plane=buffer.GetPlaneDescription(0);
+        reference.As<IMemoryBufferByteAccess>().GetBuffer(out var data,out uint capacity);
+        long end=plane.StartIndex+(long)(height-1)*plane.Stride+width;
+        if(data==IntPtr.Zero || plane.StartIndex<0 || plane.Stride<width || end>capacity)
+            throw new InvalidOperationException("OCR 像素缓冲区无效。");
+        var gray=new Span<byte>((void*)data,checked((int)end));
+        if(source.Format==PixelFormats.Gray8){
+            source.CopyPixels(new Int32Rect(0,0,width,height),data+plane.StartIndex,gray.Length-plane.StartIndex,plane.Stride);
+            return;
         }
 
-        // One converted row at a time avoids full-size BGRA and RGB buffers.
-        var bgra = source.Format == PixelFormats.Bgra32 ? source : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
-        byte[] row = new byte[checked(width * 4)];
-        int offset = 0;
-        for (int y = 0; y < height; y++)
-        {
-            if ((y & 63) == 0) token.ThrowIfCancellationRequested();
-            bgra.CopyPixels(new Int32Rect(0, y, width, 1), row, row.Length, 0);
-            for (int x = 0; x < row.Length; x += 4)
-            {
-                int brightness = (29 * row[x] + 150 * row[x + 1] + 77 * row[x + 2] + 128) >> 8;
-                int alpha = row[x + 3];
-                gray[offset++] = (byte)(255 - (255 - brightness) * alpha / 255);
+        // Keep only a bounded band of decoded rows, even for a full-size photo.
+        var bgra=source.Format==PixelFormats.Bgra32?source:new FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
+        int stride=checked(width*4),rows=Math.Max(1,65536/stride);
+        byte[] pixels=GC.AllocateUninitializedArray<byte>(rows*stride);
+        for(int y=0;y<height;y+=rows){
+            token.ThrowIfCancellationRequested();
+            int count=Math.Min(rows,height-y);
+            bgra.CopyPixels(new Int32Rect(0,y,width,count),pixels,stride,0);
+            int at=0;
+            for(int line=0;line<count;line++){
+                var output=gray.Slice(plane.StartIndex+(y+line)*plane.Stride,width);
+                for(int x=0;x<width;x++,at+=4){
+                    int brightness=(29*pixels[at]+150*pixels[at+1]+77*pixels[at+2]+128)>>8;
+                    output[x]=(byte)(255-(255-brightness)*pixels[at+3]/255);
+                }
             }
         }
-        return gray;
     }
 
     private static IReadOnlyList<Line> GetLines(OcrResult result)

@@ -132,7 +132,7 @@ internal sealed class ImageCanvas : FrameworkElement
     private static readonly Pen SelectionShadow = ImageRaster.Frozen(new Pen(new SolidColorBrush(Color.FromArgb(230, 15, 26, 42)), 3));
     private static readonly Brush SelectionShade = ImageRaster.Frozen(new SolidColorBrush(Color.FromArgb(105, 12, 24, 35)));
 
-    private BitmapSource? bitmap;
+    private BitmapSource? bitmap,fitBitmap;
     private IReadOnlyList<ImageMark> marks = Array.Empty<ImageMark>();
     private readonly List<Point> stroke = [];
     private Vector pan;
@@ -196,7 +196,7 @@ internal sealed class ImageCanvas : FrameworkElement
 
     internal void ReleasePixels()
     {
-        bitmap=null;
+        bitmap=fitBitmap=null;
         marks=Array.Empty<ImageMark>();
         movingMark=null;
         InvalidateVisual();
@@ -218,9 +218,10 @@ internal sealed class ImageCanvas : FrameworkElement
         InvalidateVisual();
     }
 
-    internal void Update(BitmapSource source, IReadOnlyList<ImageMark> annotations, bool reset)
+    internal void Update(BitmapSource source, IReadOnlyList<ImageMark> annotations, bool reset,BitmapSource? fit=null)
     {
         bitmap = source;
+        fitBitmap=fit;
         marks = annotations;
         if (selectedMark >= marks.Count)
             selectedMark = -1;
@@ -361,8 +362,9 @@ internal sealed class ImageCanvas : FrameworkElement
         var origin = Origin;
         context.PushTransform(new MatrixTransform(zoom, 0, 0, zoom, origin.X, origin.Y));
         context.PushClip(new RectangleGeometry(ImageBounds));
-        context.DrawImage(bitmap, ImageBounds);
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var visual=fitBitmap is {} fit && screen.Width*dpi<=fit.PixelWidth+1 && screen.Height*dpi<=fit.PixelHeight+1 ? fit : bitmap;
+        context.DrawImage(visual, ImageBounds);
         for (int i = 0; i < marks.Count; i++)
             (i == selectedMark && movingMark is not null ? movingMark : marks[i]).Draw(context, dpi);
         if (gesture == Gesture.Mark)

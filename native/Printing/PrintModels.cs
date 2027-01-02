@@ -36,19 +36,41 @@ internal sealed partial class ModelView
                 points.Add(new Point3D(x,y,z));
             }
         }
-        var geometry=WithNormals(new MeshGeometry3D{Positions=points},token);
+        var geometry=BuildNormals(new MeshGeometry3D{Positions=points},token,false,out bool solid);
         geometry.Freeze();
-        var piece=new Piece(Path.GetFileNameWithoutExtension(path),geometry,Surface(Theme.Paint("#82A9BF")));
+        var piece=new Piece(Path.GetFileNameWithoutExtension(path),geometry,PrintSurface(Theme.Paint("#82A9BF")),Solid:solid);
         if(piece.Geometry.TriangleIndices.Count==0)throw new InvalidDataException("STL 文件缺少有效三角面。");
         return piece;
     }
 
     private sealed record Instance(string File,string Id,Matrix3D Transform);
+    // Parsing a half-million coordinates into a growing WPF collection repeatedly
+    // copies its backing store. Small fixed pages keep temporary geometry off the LOH.
+    private sealed class MeshPages<T> : IReadOnlyList<T> where T:struct
+    {
+        const int Shift=11,PageSize=1<<Shift;
+        readonly List<T[]> pages=[];
+        public int Count{get;private set;}
+        public T this[int index]=>pages[index>>Shift][index&(PageSize-1)];
+        internal void Add(T value){
+            int slot=Count&(PageSize-1);
+            if(slot==0)pages.Add(new T[Count==0?16:PageSize]);
+            else if(slot==pages[^1].Length){
+                var first=pages[0];
+                Array.Resize(ref first,slot*2);
+                pages[0]=first;
+            }
+            pages[^1][slot]=value;
+            Count++;
+        }
+        public IEnumerator<T> GetEnumerator(){for(int i=0;i<Count;i++)yield return this[i];}
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
     private sealed class PartData(string name)
     {
         internal readonly string Name=name;
-        internal readonly Point3DCollection Points=new();
-        internal readonly Int32Collection Faces=new();
+        internal readonly MeshPages<Point3D> Points=new();
+        internal readonly MeshPages<int> Faces=new();
         internal readonly List<Instance> Components=[];
     }
     private static double Number(string? value)
@@ -96,7 +118,7 @@ internal sealed partial class ModelView
             foreach(var key in models.Keys.Where(k=>k.Item1==root))
                 build.Add(new(key.Item1,key.Item2,Matrix3D.Identity));
         var result=new List<Piece>();
-        var shared=new Dictionary<(PartData,Matrix3D),MeshGeometry3D>();
+        var shared=new Dictionary<(PartData,Matrix3D),(MeshGeometry3D Geometry,bool Solid)>();
         var materials=new Dictionary<string,System.Windows.Media.Media3D.Material>(StringComparer.OrdinalIgnoreCase);
         int visits=0,faces=0,points=0;
         var seen=new Dictionary<string,int>();
@@ -122,24 +144,24 @@ internal sealed partial class ModelView
                 if(!double.IsFinite(offset.X+offset.Y+offset.Z))throw new InvalidDataException("模型偏移无效。");
                 var linear=transform;
                 linear.OffsetX=linear.OffsetY=linear.OffsetZ=0;
-                if(!shared.TryGetValue((part,linear),out var geometry)){
+                if(!shared.TryGetValue((part,linear),out var cached)){
                     var positions=part.Points;
                     if(!linear.IsIdentity){
-                        positions=new Point3DCollection(part.Points.Count);
+                        positions=new MeshPages<Point3D>();
                         foreach(var original in part.Points){
                             if((positions.Count&2047)==0)token.ThrowIfCancellationRequested();
                             positions.Add(linear.Transform(original));
                         }
                     }
-                    geometry=BuildNormals(new MeshGeometry3D{Positions=positions,TriangleIndices=part.Faces},token,linear.Determinant<0);
+                    var geometry=BuildNormals(positions,part.Faces,new PointCollection(),token,linear.Determinant<0,out bool solid);
                     geometry.Freeze();
-                    shared.Add((part,linear),geometry);
+                    shared.Add((part,linear),cached=(geometry,solid));
                 }
-                if(geometry.TriangleIndices.Count!=0){
+                if(cached.Geometry.TriangleIndices.Count!=0){
                     var color=project?.Colors.GetValueOrDefault(objectId)??"#82A9BF";
                     if(!materials.TryGetValue(color,out var material))
-                        materials.Add(color,material=Surface(Theme.Paint(color)));
-                    result.Add(new Piece(project?.Names.GetValueOrDefault(objectId)??part.Name,geometry,material,offset));
+                        materials.Add(color,material=PrintSurface(Theme.Paint(color)));
+                    result.Add(new Piece(project?.Names.GetValueOrDefault(objectId)??part.Name,cached.Geometry,material,offset,cached.Solid));
                 }
             }
             foreach(var instance in part.Components)Expand(instance,transform,depth+1,objectId);
