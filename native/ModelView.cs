@@ -39,7 +39,7 @@ internal sealed partial class ModelView:PrintDocument
     internal bool DisplayingToolpath=>showingPath;
     internal long CacheBytes=>meshes.Select(p=>p.Geometry).Distinct().Sum(g=>48L*g.Positions.Count+4L*g.TriangleIndices.Count);
     static readonly SemaphoreSlim Imports=new(1,1);
-    record Piece(string Name,MeshGeometry3D Geometry,Material Surface,Vector3D Offset=default,bool Solid=false);
+    record Piece(string Name,MeshGeometry3D Geometry,Material Surface,Vector3D Offset=default,bool Solid=false,string? Unit=null);
 
     internal ModelView(string path,bool preview,string detectedExtension):base(path,preview)
     {
@@ -47,7 +47,7 @@ internal sealed partial class ModelView:PrintDocument
         parts.SelectionChanged+=(_,_)=>{selected=parts.SelectedIndex-1;Redraw();};
         Tools.Children.Add(Commands.Split());
         zUp=detectedExtension is ".3mf" or ".gcode.3mf" or ".amf" or ".stl" or ".dxf";
-        Tool("正视",()=>Orbit(0,0));Tool("俯视",()=>Orbit(0,90));Tool("右视",()=>Orbit(-90,0));Tool("复位",ResetCamera);
+        Tool("正视",()=>TurnTo(0,0));Tool("俯视",()=>TurnTo(0,90));Tool("右视",()=>TurnTo(-90,0));Tool("复位",ResetCamera);
         Tool("自动旋转",ToggleSpin);
         Tool("放大",()=>Zoom(.8));Tool("缩小",()=>Zoom(1.25));
         if(!preview){
@@ -127,9 +127,11 @@ internal sealed partial class ModelView:PrintDocument
         group.Children.Add(new RotateTransform3D(yaw));group.Children.Add(new RotateTransform3D(pitch));
         model.Transform=group;
         floorCenter=zUp?new Point3D(center.X,center.Y,bounds.Z):new Point3D(center.X,bounds.Y,center.Z);
+        declaredUnit=meshes[Math.Max(0,selected)].Unit;
+        dimensions=$"{model.Children.Count:N0} 个部件   ·   {count:N0} 个三角面   ·   {bounds.SizeX:G4} × {bounds.SizeY:G4} × {bounds.SizeZ:G4}";
+        ShowDimensions();
         guidesReady=true;
         Orbit(yaw.Angle,pitch.Angle);
-        Notice($"{model.Children.Count:N0} 个部件   ·   {count:N0} 个三角面   ·   {bounds.SizeX:G4} × {bounds.SizeY:G4} × {bounds.SizeZ:G4}");
     }
     static Material PrintSurface(Brush color)
     {
@@ -183,7 +185,7 @@ internal sealed partial class ModelView:PrintDocument
                     }catch(Exception ex)when(ex is IOException or NotSupportedException or ArgumentException){}
                 }
             }
-            result.Add(new Piece(string.IsNullOrWhiteSpace(m.Name)?$"部件 {result.Count+1}":m.Name,mesh,Surface(brush)));
+            result.Add(new Piece(string.IsNullOrWhiteSpace(m.Name)?$"部件 {result.Count+1}":m.Name,mesh,Surface(brush),Unit:ext is ".glb" or ".gltf"?"m":null));
         }
         return result;
     }

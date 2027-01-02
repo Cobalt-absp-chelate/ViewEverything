@@ -24,7 +24,7 @@ internal static partial class Smoke
                 var view=(ModelView)w.CurrentFile!.View!;
                 await WaitUntil(()=>view.TestProjectMesh && view.IsLoaded,"guides loaded");
                 await shot(w,quick?"axes-quick":"axes-editor");
-                view.CheckGuides(check);
+                await view.CheckGuides(check);
                 await shot(w,quick?"axes-side":"axes-top");
             }finally{w.ForceClose();}
         }
@@ -99,7 +99,7 @@ internal static partial class Smoke
         check(ModelView.TestModel(package)==(1,5d,0),"3MF external meshes and nested transforms");
         var copies=Path.Combine(folder,"copies.3mf");
         using(var zip=new ZipArchive(File.Create(copies),ZipArchiveMode.Create)){
-            Write(zip,"3D/3dmodel.model","<model><resources><object id='1'><mesh><vertices><vertex x='0' y='0' z='0'/><vertex x='1' y='0' z='0'/><vertex x='0' y='1' z='0'/></vertices><triangles><triangle v1='0' v2='1' v3='2'/></triangles></mesh></object></resources><build>"+
+            Write(zip,"3D/3dmodel.model","<model unit='inch'><resources><object id='1'><mesh><vertices><vertex x='0' y='0' z='0'/><vertex x='1' y='0' z='0'/><vertex x='0' y='1' z='0'/></vertices><triangles><triangle v1='0' v2='1' v3='2'/></triangles></mesh></object></resources><build>"+
                 string.Concat(Enumerable.Range(0,100).Select(i=>$"<item objectid='1' transform='1 0 0 0 1 0 0 0 1 {i} 0 0'/>"))+"</build></model>");
         }
         ModelView.TestCopies(copies,check);
@@ -161,22 +161,38 @@ internal static partial class Smoke
 
 internal sealed partial class ModelView
 {
-    internal void CheckGuides(Action<bool,string> check)
+    internal async Task CheckGuides(Action<bool,string> check)
     {
         check(ground.IsVisible && compass.IsVisible && guidesReady,"floor and axes enabled");
         check(Math.Abs(floorCenter.Z-meshes.Min(p=>p.Geometry.Bounds.Z+p.Offset.Z))<.0001,"grid at bottom of print");
-        var controls=((StackPanel)((Border)projection.Children[3]).Child).Children.OfType<Button>().ToArray();
+        check(lastStep>0 && scaleLabel.IsVisible && Unit=="模型单位","unitless STL scale");
+        chosenUnit="mm";ShowDimensions();UpdateGuides();
+        check(scaleLabel.Content.ToString()!.Contains(" mm"),"assigned STL grid units");
+        var controls=((StackPanel)((Border)projection.Children[3]).Child).Children.OfType<Button>().Where(b=>b!=scaleLabel).ToArray();
         void Click(int i)=>controls[i].RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
         Click(0);
-        check(!ground.IsVisible && compass.IsVisible,"grid toggled independently");
+        check(!ground.IsVisible && !scaleLabel.IsVisible && compass.IsVisible,"grid toggled independently");
         Click(0);Click(1);
         check(ground.IsVisible && !compass.IsVisible,"axes toggled independently");
         Click(1);
+        double before=lastStep;
+        zoom=targetZoom=.25;
+        ApplyCamera();
+        check(lastStep<before,"scale tracks zoom");
+        foreach(int axis in new[]{0,1,2}){
+            if(axis==0)compass.ClickAxis(2);
+            compass.ClickAxis(axis);
+            for(int i=0;i<100 && turnStart!=0;i++)await Task.Delay(16);
+            var direction=new System.Windows.Media.Media3D.Vector3D(axis==0?1:0,axis==1?1:0,axis==2?1:0);
+            check(turnStart==0 && model.Transform.Transform(direction).Z*radius>.99999 && zoom==.25,
+                $"click {"XYZ"[axis]} faces positive axis and preserves zoom");
+        }
         Orbit(0,Preview?0:90);
     }
 
     internal void CheckCamera(Action<bool,string> check)
     {
+        check(Unit=="mm","3MF default millimeters");
 
         Orbit(0,0);
         var up=model.Transform.Transform(new System.Windows.Media.Media3D.Vector3D(0,0,1));
@@ -196,6 +212,7 @@ internal sealed partial class ModelView
     internal static void TestCopies(string path,Action<bool,string> check)
     {
         var parts=ReadPackage(path,".3mf",CancellationToken.None);
+        check(parts.All(p=>p.Unit=="in"),"3MF declared inches");
         check(parts.Count==100 && parts.All(p=>ReferenceEquals(p.Geometry,parts[0].Geometry)) &&
             parts.Select(p=>p.Offset.X).SequenceEqual(Enumerable.Range(0,100).Select(i=>(double)i)),"100 translated instances share one mesh");
     }

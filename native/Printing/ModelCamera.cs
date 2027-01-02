@@ -13,6 +13,8 @@ internal sealed partial class ModelView
     Point? drag;
     bool spinning,subscribed;
     long lastFrame;
+    long turnStart;
+    double fromYaw,fromPitch;
     double targetYaw=-28,targetPitch=22,targetZoom=1,zoom=1,fitWidth=3;
     Vector offset,targetOffset;
 
@@ -22,6 +24,7 @@ internal sealed partial class ModelView
         area.MouseDown+=(_,e)=>{
             if(e.ChangedButton is not (MouseButton.Left or MouseButton.Right or MouseButton.Middle))return;
             if(e.ClickCount==2){ResetCamera();return;}
+            CancelTurn();
             spinning=false;
             drag=e.GetPosition(area);
             area.CaptureMouse();
@@ -55,6 +58,28 @@ internal sealed partial class ModelView
     }
 
     void ResetCamera()=>Orbit(-28,22);
+    void FaceAxis(int axis)
+    {
+        if(axis==0)TurnTo(-90,0);
+        else if(axis==(zUp?2:1))TurnTo(0,90);
+        else TurnTo(zUp?180:0,0);
+    }
+
+    void TurnTo(double azimuth,double elevation)
+    {
+        spinning=false;
+        fromYaw=yaw.Angle;fromPitch=pitch.Angle;
+        targetYaw=fromYaw+Math.IEEERemainder(azimuth-fromYaw,360);
+        targetPitch=elevation;
+        turnStart=Stopwatch.GetTimestamp();
+        ScheduleCamera();
+    }
+
+    void CancelTurn()
+    {
+        turnStart=0;
+        targetYaw=yaw.Angle;targetPitch=pitch.Angle;
+    }
     void Orbit(double azimuth,double elevation)
     {
         StopMotion();
@@ -81,6 +106,7 @@ internal sealed partial class ModelView
 
     void ToggleSpin()
     {
+        CancelTurn();
         spinning=!spinning;
         if(spinning)ScheduleCamera();
     }
@@ -112,14 +138,17 @@ internal sealed partial class ModelView
         if(spinning)targetYaw+=dt*26;
         // A captured pointer drives the next frame directly. Only the wheel settles over time.
         double blend=Theme.Motion && drag==null && !spinning ? 1-Math.Exp(-dt*38) : 1;
-        yaw.Angle=targetYaw;
-        pitch.Angle=targetPitch;
+        double t=turnStart==0 || !Theme.Motion?1:Math.Min(1,Stopwatch.GetElapsedTime(turnStart,now).TotalSeconds/.26);
+        double ease=t*t*(3-2*t);
+        if(t>=1)turnStart=0;
+        yaw.Angle=turnStart==0?targetYaw:fromYaw+(targetYaw-fromYaw)*ease;
+        pitch.Angle=turnStart==0?targetPitch:fromPitch+(targetPitch-fromPitch)*ease;
         zoom+=(targetZoom-zoom)*blend;
         offset+=(targetOffset-offset)*blend;
         bool settled=Math.Abs(targetZoom-zoom)<.00015*zoom && (targetOffset-offset).LengthSquared<1e-9;
         if(settled){zoom=targetZoom;offset=targetOffset;}
         ApplyCamera();
-        if(settled && !spinning)Unsubscribe();
+        if(settled && !spinning && turnStart==0)Unsubscribe();
     }
 
     void Unsubscribe()
@@ -134,7 +163,7 @@ internal sealed partial class ModelView
         spinning=false;
         drag=null;
         Unsubscribe();
-        targetYaw=yaw.Angle;targetPitch=pitch.Angle;
+        CancelTurn();
         targetOffset=offset;targetZoom=zoom;
     }
 }

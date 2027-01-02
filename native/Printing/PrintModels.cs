@@ -99,6 +99,7 @@ internal sealed partial class ModelView
         int totalFaces=0,totalPoints=0,instances=0;
         long bytes=0;
         string root="";
+        string? unit=null;
         string Normalize(string file)=>file.Replace('\\','/').TrimStart('/').ToLowerInvariant();
         if(zip!=null){
             if(zip.Entries.Count>20000)throw new InvalidDataException("模型包内文件过多。");
@@ -161,7 +162,7 @@ internal sealed partial class ModelView
                     var color=project?.Colors.GetValueOrDefault(objectId)??"#82A9BF";
                     if(!materials.TryGetValue(color,out var material))
                         materials.Add(color,material=PrintSurface(Theme.Paint(color)));
-                    result.Add(new Piece(project?.Names.GetValueOrDefault(objectId)??part.Name,cached.Geometry,material,offset,cached.Solid));
+                    result.Add(new Piece(project?.Names.GetValueOrDefault(objectId)??part.Name,cached.Geometry,material,offset,cached.Solid,unit));
                 }
             }
             foreach(var instance in part.Components)Expand(instance,transform,depth+1,objectId);
@@ -186,6 +187,12 @@ internal sealed partial class ModelView
                 }
                 if(xml.NodeType!=XmlNodeType.Element)continue;
                 string name=xml.LocalName;
+                if(xml.Depth==0 && file==root){
+                    unit=xml.GetAttribute("unit")?.Trim().ToLowerInvariant() switch{
+                        null or "millimeter" or "mm"=>"mm","micron" or "micrometer"=>"µm",
+                        "centimeter" or "cm"=>"cm","meter" or "m"=>"m","inch" or "in"=>"in",
+                        "foot" or "feet"=>"ft",_=>null};
+                }
                 if(name=="object"){
                     var id=xml.GetAttribute("id")??models.Count.ToString(CultureInfo.InvariantCulture);
                     if(models.Count>=20000)throw new InvalidDataException("模型部件过多。");
