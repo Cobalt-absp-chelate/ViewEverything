@@ -12,6 +12,25 @@ namespace ViewEverything.Native;
 
 internal static partial class Smoke
 {
+    static async Task CheckModelGuides(Desktop app,string folder,Action<bool,string> check,Func<Workspace,string,Task> shot)
+    {
+        var sample=Environment.GetEnvironmentVariable("VE_GUIDE_SAMPLE")??Path.Combine(folder,"case.stl");
+        app.Update(app.Settings with{theme="liquid"});
+        foreach(bool quick in new[]{false,true}){
+            if(quick)app.Preview([sample],new System.Drawing.Rectangle(100,100,48,48));
+            var w=quick?app.Quick!:app.NewWindow();
+            if(!quick){w.Add(sample);w.Raise();}
+            try{
+                var view=(ModelView)w.CurrentFile!.View!;
+                await WaitUntil(()=>view.TestProjectMesh && view.IsLoaded,"guides loaded");
+                await shot(w,quick?"axes-quick":"axes-editor");
+                view.CheckGuides(check);
+                await shot(w,quick?"axes-side":"axes-top");
+            }finally{w.ForceClose();}
+        }
+        app.Update(app.Settings with{theme="minimal"});
+    }
+
     static async Task CheckPlateSwitching(Desktop app,string folder,Action<bool,string> check)
     {
         var window=app.NewWindow();
@@ -142,6 +161,20 @@ internal static partial class Smoke
 
 internal sealed partial class ModelView
 {
+    internal void CheckGuides(Action<bool,string> check)
+    {
+        check(ground.IsVisible && compass.IsVisible && guidesReady,"floor and axes enabled");
+        check(Math.Abs(floorCenter.Z-meshes.Min(p=>p.Geometry.Bounds.Z+p.Offset.Z))<.0001,"grid at bottom of print");
+        var controls=((StackPanel)((Border)projection.Children[3]).Child).Children.OfType<Button>().ToArray();
+        void Click(int i)=>controls[i].RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Click(0);
+        check(!ground.IsVisible && compass.IsVisible,"grid toggled independently");
+        Click(0);Click(1);
+        check(ground.IsVisible && !compass.IsVisible,"axes toggled independently");
+        Click(1);
+        Orbit(0,Preview?0:90);
+    }
+
     internal void CheckCamera(Action<bool,string> check)
     {
 

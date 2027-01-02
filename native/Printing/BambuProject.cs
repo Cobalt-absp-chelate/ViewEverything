@@ -202,7 +202,7 @@ internal sealed partial class ModelView
                 if(project.Items.Count>1){Tools.Children.Add(picker);Tools.Children.Add(Commands.Split());}
                 if(content!=null)Layout.Children.Remove(content);
                 content=null;
-                if(!showingPath)Layout.Margin=viewport.Margin;
+                if(!showingPath)Layout.Margin=projection.Margin;
                 showingPath=true;
                 parts.ItemsSource=null;assigned.Clear();meshes.Clear();model.Children.Clear();
                 Notice(choice.Mode==ProjectMode.Path?"正在读取打印路径…":"正在读取打印盘…");
@@ -229,7 +229,7 @@ internal sealed partial class ModelView
                         ReportSize(new Size(thumbnail.PixelWidth,thumbnail.PixelHeight));Notice("");break;
                     case List<Piece> imported:
                         showingPath=false;
-                        viewport.Margin=Layout.Margin;
+                        projection.Margin=Layout.Margin;
                         Layout.Margin=new Thickness();
                         Layout.Children.Add(modelArea);
                         foreach(var command in modelTools)Tools.Children.Add(command);

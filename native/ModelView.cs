@@ -65,7 +65,7 @@ internal sealed partial class ModelView:PrintDocument
         }
         var bg=new Grid{Background=Brushes.Transparent};
         bg.Children.Add(Backdrop);
-        Layout.Children.Add(bg);bg.Children.Add(viewport);
+        Layout.Children.Add(bg);AddGuides(bg);
         viewport.Camera=camera;
 
         stage.Children.Add(new AmbientLight(Color.FromRgb(107,111,118)));
@@ -98,10 +98,11 @@ internal sealed partial class ModelView:PrintDocument
     public override void SetTopInset(double dips)
     {
         if(showingPath)base.SetTopInset(dips);
-        else viewport.Margin=new Thickness(0,dips,0,0);
+        else projection.Margin=new Thickness(0,dips,0,0);
     }
     void Redraw()
     {
+        guidesReady=false;
         model.Children.Clear();
         long count=0;
         for(int i=0;i<meshes.Count;i++){
@@ -125,6 +126,8 @@ internal sealed partial class ModelView:PrintDocument
         if(zUp)group.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1,0,0),-90)));
         group.Children.Add(new RotateTransform3D(yaw));group.Children.Add(new RotateTransform3D(pitch));
         model.Transform=group;
+        floorCenter=zUp?new Point3D(center.X,center.Y,bounds.Z):new Point3D(center.X,bounds.Y,center.Z);
+        guidesReady=true;
         Orbit(yaw.Angle,pitch.Angle);
         Notice($"{model.Children.Count:N0} 个部件   ·   {count:N0} 个三角面   ·   {bounds.SizeX:G4} × {bounds.SizeY:G4} × {bounds.SizeZ:G4}");
     }

@@ -76,6 +76,7 @@ internal sealed partial class ModelView
     {
         camera.Width=fitWidth*zoom;
         camera.Position=new Point3D(offset.X,offset.Y,4);
+        UpdateGuides();
     }
 
     void ToggleSpin()

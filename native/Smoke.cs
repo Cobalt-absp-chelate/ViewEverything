@@ -92,6 +92,7 @@ internal static partial class Smoke
             await CheckArchives(app,folder,Check,Shot);
             CheckPrinting(folder,Check);
             await CheckPlateSwitching(app,folder,Check);
+            await CheckModelGuides(app,folder,Check,Shot);
             CheckExtraModels(folder,Check);
             SheetSmoke.Run(folder,Check);
             var diagram=DrawioSmoke.Check(folder,Check);
